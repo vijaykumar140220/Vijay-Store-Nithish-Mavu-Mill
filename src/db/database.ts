@@ -1,0 +1,232 @@
+import Dexie, { type EntityTable } from 'dexie';
+import { DEFAULT_CHILLI_RATE, type ItemCategory, type PaymentMode } from '../data/catalog';
+import { getLocalDateKey } from '../utils/format';
+
+export interface BillItem {
+  id: string;
+  nameEn: string;
+  nameTa: string;
+  qtyLabel: string;
+  amount: number;
+  category: ItemCategory;
+  isDynamicChilli?: boolean;
+  chilliWeightKg?: number;
+  chilliRatePerKg?: number;
+  isAsafoetida?: boolean;
+  asafoetidaId?: 'small' | 'medium' | 'big';
+  manualPriceOverride?: boolean;
+  kitTag?: string;
+  baseQtyLabel?: string;
+  baseAmount?: number;
+}
+
+export interface Bill {
+  id?: number;
+  tokenNumber: number;
+  dateKey: string; // YYYY-MM-DD (local)
+  monthKey: string; // YYYY-MM (local)
+  createdAt: string; // ISO string
+  items: BillItem[];
+  storeTotal: number;
+  millTotal: number;
+  grandTotal: number;
+  paymentMode: PaymentMode;
+  customerName?: string;
+  customerPhone?: string;
+  chilliRateUsed: number;
+  kitSummary?: string;
+}
+
+export interface AppSetting {
+  key: string;
+  value: string;
+}
+
+export interface BackupPayload {
+  app: 'vijay-billing';
+  version: number;
+  exportedAt: string;
+  settings: AppSetting[];
+  bills: Bill[];
+}
+
+class VijayBillingDB extends Dexie {
+  bills!: EntityTable<Bill, 'id'>;
+  settings!: EntityTable<AppSetting, 'key'>;
+
+  constructor() {
+    super('VijayStoreBillingDB');
+    this.version(1).stores({
+      bills: '++id, tokenNumber, dateKey, monthKey, paymentMode, createdAt',
+      settings: 'key',
+    });
+  }
+}
+
+export const db = new VijayBillingDB();
+
+export const SETTING_KEYS = {
+  chilliRate: 'daily_chilli_rate',
+  lastBackupAt: 'last_backup_at',
+} as const;
+
+export async function getChilliRate(): Promise<number> {
+  const row = await db.settings.get(SETTING_KEYS.chilliRate);
+  if (!row) return DEFAULT_CHILLI_RATE;
+  const parsed = Number(row.value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CHILLI_RATE;
+}
+
+export async function saveChilliRate(rate: number): Promise<void> {
+  const clean = Math.max(0, Math.round(rate));
+  await db.settings.put({ key: SETTING_KEYS.chilliRate, value: String(clean) });
+}
+
+export async function getLastBackupAt(): Promise<string | null> {
+  const row = await db.settings.get(SETTING_KEYS.lastBackupAt);
+  return row ? row.value : null;
+}
+
+export async function getNextTokenNumber(dateKey: string = getLocalDateKey()): Promise<number> {
+  const todaysBills = await db.bills.where('dateKey').equals(dateKey).toArray();
+  if (todaysBills.length === 0) return 1;
+  let maxToken = 0;
+  for (const bill of todaysBills) {
+    if (bill.tokenNumber > maxToken) maxToken = bill.tokenNumber;
+  }
+  return maxToken + 1;
+}
+
+export function calculateTotals(items: BillItem[]) {
+  let storeTotal = 0;
+  let millTotal = 0;
+  for (const item of items) {
+    const amt = Number.isFinite(item.amount) ? item.amount : 0;
+    if (item.category === 'mill') {
+      millTotal += amt;
+    } else {
+      storeTotal += amt;
+    }
+  }
+  return {
+    storeTotal: Math.round(storeTotal * 100) / 100,
+    millTotal: Math.round(millTotal * 100) / 100,
+    grandTotal: Math.round((storeTotal + millTotal) * 100) / 100,
+  };
+}
+
+export async function exportBackupPayload(): Promise<BackupPayload> {
+  const [bills, settings] = await Promise.all([
+    db.bills.orderBy('createdAt').toArray(),
+    db.settings.toArray(),
+  ]);
+  const exportedAt = new Date().toISOString();
+  await db.settings.put({ key: SETTING_KEYS.lastBackupAt, value: exportedAt });
+  return {
+    app: 'vijay-billing',
+    version: 1,
+    exportedAt,
+    settings,
+    bills,
+  };
+}
+
+export function validateBackupPayload(raw: unknown): BackupPayload {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid JSON backup file.');
+  }
+  const obj = raw as Partial<BackupPayload>;
+  if (!Array.isArray(obj.bills)) {
+    throw new Error('Backup file is missing bills data.');
+  }
+  const validBills: Bill[] = obj.bills
+    .filter(
+      (b): b is Bill =>
+        Boolean(b) &&
+        typeof b === 'object' &&
+        typeof b.dateKey === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(b.dateKey) &&
+        typeof b.tokenNumber === 'number' &&
+        Number.isFinite(b.tokenNumber) &&
+        Array.isArray(b.items) &&
+        typeof b.grandTotal === 'number' &&
+        Number.isFinite(b.grandTotal),
+    )
+    .map((b) => {
+      const storeTotal = Number.isFinite(b.storeTotal) ? b.storeTotal : 0;
+      const millTotal = Number.isFinite(b.millTotal) ? b.millTotal : 0;
+      const paymentMode: PaymentMode =
+        b.paymentMode === 'upi' || b.paymentMode === 'credit' ? b.paymentMode : 'cash';
+      return {
+        ...b,
+        monthKey:
+          typeof b.monthKey === 'string' && /^\d{4}-\d{2}$/.test(b.monthKey)
+            ? b.monthKey
+            : b.dateKey.slice(0, 7),
+        createdAt: typeof b.createdAt === 'string' ? b.createdAt : `${b.dateKey}T00:00:00.000Z`,
+        storeTotal,
+        millTotal,
+        grandTotal: Number.isFinite(b.grandTotal) ? b.grandTotal : storeTotal + millTotal,
+        paymentMode,
+        chilliRateUsed: Number.isFinite(b.chilliRateUsed) ? b.chilliRateUsed : DEFAULT_CHILLI_RATE,
+      };
+    });
+  if (obj.bills.length > 0 && validBills.length === 0) {
+    throw new Error('Backup file format is not recognized.');
+  }
+  const settings = Array.isArray(obj.settings) ? obj.settings : [];
+  return {
+    app: 'vijay-billing',
+    version: typeof obj.version === 'number' ? obj.version : 1,
+    exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
+    settings,
+    bills: validBills,
+  };
+}
+
+export async function restoreBackupPayload(
+  payload: BackupPayload,
+  mode: 'merge' | 'replace',
+): Promise<{ importedBills: number; skippedBills: number }> {
+  return db.transaction('rw', db.bills, db.settings, async () => {
+    if (mode === 'replace') {
+      await db.bills.clear();
+      await db.settings.clear();
+      if (payload.settings.length > 0) {
+        await db.settings.bulkPut(payload.settings);
+      }
+      const cleanBills = payload.bills.map(({ id: _id, ...rest }) => rest);
+      if (cleanBills.length > 0) {
+        await db.bills.bulkAdd(cleanBills);
+      }
+      return { importedBills: cleanBills.length, skippedBills: 0 };
+    }
+
+    // Merge mode: avoid duplicates by dateKey + tokenNumber + createdAt + grandTotal
+    const existing = await db.bills.toArray();
+    const existingKeys = new Set(
+      existing.map((b) => `${b.dateKey}|${b.tokenNumber}|${b.createdAt}|${b.grandTotal}`),
+    );
+    const toAdd: Omit<Bill, 'id'>[] = [];
+    let skippedBills = 0;
+    for (const bill of payload.bills) {
+      const key = `${bill.dateKey}|${bill.tokenNumber}|${bill.createdAt}|${bill.grandTotal}`;
+      if (!existingKeys.has(key)) {
+        const { id: _id, ...rest } = bill;
+        toAdd.push(rest);
+        existingKeys.add(key);
+      } else {
+        skippedBills++;
+      }
+    }
+    if (toAdd.length > 0) {
+      await db.bills.bulkAdd(toAdd);
+    }
+    for (const setting of payload.settings) {
+      if (setting.key === SETTING_KEYS.chilliRate) {
+        await db.settings.put(setting);
+      }
+    }
+    return { importedBills: toAdd.length, skippedBills };
+  });
+}

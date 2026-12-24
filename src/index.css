@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #FAF8F5;
+  --color-cream-dark: #F1ECE3;
+  --color-maroon: #8B1E1E;
+  --color-maroon-dark: #6D1515;
+  --color-maroon-soft: #FDF2F2;
+  --color-amber-mill: #D97706;
+  --color-amber-mill-dark: #B45309;
+  --color-amber-mill-soft: #FFFBEB;
+  --color-leaf: #15803D;
+  --color-leaf-dark: #166534;
+  --color-leaf-soft: #F0FDF4;
+  --color-charcoal: #1E293B;
+  --font-sans: "Inter", "Noto Sans Tamil", "Nirmala UI", "Latha", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FAF8F5;
+    color: #1E293B;
+  }
+
+  /* Clean number input spinners */
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D6CEC2;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B9AE9E;
+}
+
+/* Toast entrance animation */
+@keyframes slideUpFade {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-enter {
+  animation: slideUpFade 0.2s ease-out forwards;
+}
+
+/* ============================================
+   80mm THERMAL RECEIPT PRINT STYLES
+   ============================================ */
+.thermal-print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
+  html,
+  body {
+    width: 76mm !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .thermal-print-only {
+    display: block !important;
+    width: 74mm !important;
+    max-width: 74mm !important;
+    margin: 0 auto !important;
+    padding: 2mm 1mm 6mm 1mm !important;
+    font-family: "Noto Sans Tamil", "Nirmala UI", "Latha", "Courier New", monospace !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+    color: #000000 !important;
+    background: #FFFFFF !important;
+  }
+}
