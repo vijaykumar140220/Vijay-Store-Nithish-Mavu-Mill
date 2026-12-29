@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { BarChart3, Cloud, Flame, ReceiptIndianRupee, Store } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
+import type { CloudSyncStatus } from '../utils/firebaseSync';
 
 export type ActiveTab = 'billing' | 'reports';
 
@@ -12,6 +13,7 @@ interface HeaderProps {
   onChilliRateChange: (rate: number) => void;
   onOpenBackupDrawer: () => void;
   backupDueToday: boolean;
+  cloudSyncStatus: CloudSyncStatus;
   todayTotal: number;
   todayBillsCount: number;
 }
@@ -24,10 +26,21 @@ export const Header = memo(function Header({
   onChilliRateChange,
   onOpenBackupDrawer,
   backupDueToday,
+  cloudSyncStatus,
   todayTotal,
   todayBillsCount,
 }: HeaderProps) {
   const isPresetRate = chilliRateOptions.includes(chilliRate);
+  const syncDotClass =
+    cloudSyncStatus === 'synced'
+      ? 'bg-[#4ADE80]'
+      : cloudSyncStatus === 'connecting'
+        ? 'bg-[#FBBF24] animate-pulse'
+        : cloudSyncStatus === 'error'
+          ? 'bg-red-400'
+          : backupDueToday
+            ? 'bg-[#FBBF24]'
+            : '';
 
   return (
     <header className="no-print sticky top-0 z-30 bg-[#8B1E1E] text-white shadow-md">
@@ -52,23 +65,23 @@ export const Header = memo(function Header({
               </div>
             </div>
 
-            {/* Mobile/Tablet Quick Drive/Backup Button */}
+            {/* Mobile/Tablet Quick Sync/Drive Button */}
             <button
               type="button"
               onClick={onOpenBackupDrawer}
-              title={`Mail & Google Drive Backup (${SHOP_INFO.email})`}
+              title={
+                cloudSyncStatus === 'synced'
+                  ? 'Live Sync connected — tap for Cloud & Backup'
+                  : `Mail, Cloud Sync & Drive Backup (${SHOP_INFO.email})`
+              }
               className="relative flex lg:hidden shrink-0 items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/25 transition hover:bg-white/25 min-h-[40px] cursor-pointer"
             >
               <Cloud className="h-4 w-4 text-[#FDE68A]" />
-              <span>Drive</span>
-              {backupDueToday && (
+              <span>{cloudSyncStatus === 'synced' ? 'Live' : 'Sync'}</span>
+              {syncDotClass && (
                 <span
-                  aria-label="Backup due today"
-                  className="absolute -right-1 -top-1 flex h-3 w-3"
-                >
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#FBBF24] opacity-75" />
-                  <span className="relative inline-flex h-3 w-3 rounded-full border-2 border-[#8B1E1E] bg-[#FBBF24]" />
-                </span>
+                  className={`h-2.5 w-2.5 rounded-full border border-[#8B1E1E] ${syncDotClass}`}
+                />
               )}
             </button>
           </div>
@@ -155,27 +168,23 @@ export const Header = memo(function Header({
               </button>
             </nav>
 
-            {/* Desktop/TV Mail & Drive Backup Button */}
+            {/* Desktop/TV Sync, Mail & Drive Backup Button */}
             <button
               type="button"
               onClick={onOpenBackupDrawer}
               title={
-                backupDueToday
-                  ? `No backup today — open Mail & Google Drive (${SHOP_INFO.email})`
-                  : `Backed up today — open Mail & Google Drive (${SHOP_INFO.email})`
+                cloudSyncStatus === 'synced'
+                  ? `Live Cloud Sync connected (${SHOP_INFO.email})`
+                  : `Cloud Sync, Mail & Drive Backup (${SHOP_INFO.email})`
               }
               className="relative hidden lg:flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/25 transition hover:bg-white/25 cursor-pointer sm:text-sm"
             >
               <Cloud className="h-4 w-4 text-[#FDE68A]" />
-              <span>Drive / Backup</span>
-              {backupDueToday && (
+              <span>{cloudSyncStatus === 'synced' ? 'Live Sync' : 'Sync / Drive'}</span>
+              {syncDotClass && (
                 <span
-                  aria-label="Backup due today"
-                  className="absolute -right-1 -top-1 flex h-3 w-3"
-                >
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#FBBF24] opacity-75" />
-                  <span className="relative inline-flex h-3 w-3 rounded-full border-2 border-[#8B1E1E] bg-[#FBBF24]" />
-                </span>
+                  className={`h-2.5 w-2.5 rounded-full border border-[#8B1E1E] ${syncDotClass}`}
+                />
               )}
             </button>
           </div>

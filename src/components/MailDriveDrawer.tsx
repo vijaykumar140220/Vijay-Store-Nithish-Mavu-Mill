@@ -6,18 +6,22 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
+  CloudOff,
   CloudUpload,
   Copy,
   Download,
   ExternalLink,
   Mail,
+  RefreshCw,
   Save,
   Share2,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import { SHOP_INFO } from '../data/catalog';
 import type { Bill } from '../db/database';
+import type { CloudSyncStatus } from '../utils/firebaseSync';
 import {
   buildDailyEmailSummary,
   formatINR,
@@ -28,12 +32,19 @@ import {
 interface MailDriveDrawerProps {
   lastBackupAt: string | null;
   googleClientId: string;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudSyncMessage: string | null;
+  firebaseConfigRaw: string;
+  isEnvFirebase: boolean;
   todayBills: Bill[];
   onClose: () => void;
   onDownloadBackup: () => Promise<void>;
   onShareBackup: () => Promise<void>;
   onDirectUploadDrive: (clientId: string) => Promise<void>;
   onSaveGoogleClientId: (clientId: string) => Promise<void>;
+  onSaveFirebaseConfig: (raw: string) => Promise<void>;
+  onSyncAllNow: () => Promise<void>;
+  onDisconnectFirebase: () => Promise<void>;
   onOpenRestore: () => void;
   onToast: (msg: string, tone?: 'success' | 'info', subMsg?: string) => void;
 }
@@ -41,19 +52,30 @@ interface MailDriveDrawerProps {
 export function MailDriveDrawer({
   lastBackupAt,
   googleClientId,
+  cloudSyncStatus,
+  cloudSyncMessage,
+  firebaseConfigRaw,
+  isEnvFirebase,
   todayBills,
   onClose,
   onDownloadBackup,
   onShareBackup,
   onDirectUploadDrive,
   onSaveGoogleClientId,
+  onSaveFirebaseConfig,
+  onSyncAllNow,
+  onDisconnectFirebase,
   onOpenRestore,
   onToast,
 }: MailDriveDrawerProps) {
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const [busy, setBusy] = useState<'download' | 'share' | 'drive' | 'save-id' | null>(null);
-  const [showSetup, setShowSetup] = useState(!googleClientId);
+  const [busy, setBusy] = useState<
+    'download' | 'share' | 'drive' | 'save-id' | 'fb-save' | 'fb-sync' | 'fb-disc' | null
+  >(null);
+  const [showFbSetup, setShowFbSetup] = useState(cloudSyncStatus !== 'synced');
+  const [fbInput, setFbInput] = useState(firebaseConfigRaw);
+  const [showDriveSetup, setShowDriveSetup] = useState(false);
   const [clientIdInput, setClientIdInput] = useState(googleClientId);
 
   const todayKey = getLocalDateKey();
@@ -64,6 +86,10 @@ export function MailDriveDrawer({
   useEffect(() => {
     setClientIdInput(googleClientId);
   }, [googleClientId]);
+
+  useEffect(() => {
+    setFbInput(firebaseConfigRaw);
+  }, [firebaseConfigRaw]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -120,7 +146,7 @@ export function MailDriveDrawer({
   const handleDirectUpload = async () => {
     const activeId = (clientIdInput || googleClientId).trim();
     if (!activeId) {
-      setShowSetup(true);
+      setShowDriveSetup(true);
       onToast('Paste your Google OAuth Client ID first', 'info');
       return;
     }
@@ -144,6 +170,75 @@ export function MailDriveDrawer({
     }
   };
 
+  const handleConnectFirebase = async () => {
+    setBusy('fb-save');
+    try {
+      await onSaveFirebaseConfig(fbInput);
+      setShowFbSetup(false);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSyncAll = async () => {
+    setBusy('fb-sync');
+    try {
+      await onSyncAllNow();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!window.confirm('Disconnect real-time Firebase sync on this device? (Local bills stay safe.)')) {
+      return;
+    }
+    setBusy('fb-disc');
+    try {
+      await onDisconnectFirebase();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const statusMeta =
+    cloudSyncStatus === 'synced'
+      ? {
+          box: 'border-[#86EFAC] bg-[#F0FDF4] text-[#166534]',
+          badge: 'Live Synced',
+          badgeBg: 'bg-[#15803D] text-white',
+          Icon: Wifi,
+        }
+      : cloudSyncStatus === 'connecting'
+        ? {
+            box: 'border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]',
+            badge: 'Connecting...',
+            badgeBg: 'bg-[#D97706] text-white',
+            Icon: RefreshCw,
+          }
+        : cloudSyncStatus === 'offline'
+          ? {
+              box: 'border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]',
+              badge: 'Offline (Queued)',
+              badgeBg: 'bg-[#D97706] text-white',
+              Icon: CloudOff,
+            }
+          : cloudSyncStatus === 'error'
+            ? {
+                box: 'border-red-200 bg-red-50 text-red-800',
+                badge: 'Sync Error',
+                badgeBg: 'bg-red-600 text-white',
+                Icon: AlertCircle,
+              }
+            : {
+                box: 'border-[#E7E2D9] bg-white text-[#1E293B]',
+                badge: 'Not Connected',
+                badgeBg: 'bg-slate-200 text-slate-700',
+                Icon: CloudOff,
+              };
+
+  const StatusIcon = statusMeta.Icon;
+
   return (
     <div
       className="no-print fixed inset-0 z-[55] flex justify-end bg-black/50 backdrop-blur-[1px]"
@@ -164,10 +259,10 @@ export function MailDriveDrawer({
             </div>
             <div className="min-w-0 leading-tight">
               <h2 id="mail-drive-title" className="truncate text-base font-extrabold">
-                Mail & Google Drive Backup
+                Cloud Sync & Drive Backup
               </h2>
               <p className="truncate text-xs font-semibold text-[#FDE68A]">
-                மின்னஞ்சல் & கூகுள் டிரைவ் சேமிப்பு
+                நேரடி ஒத்திசைவு & பேக்கப்
               </p>
             </div>
           </div>
@@ -183,12 +278,117 @@ export function MailDriveDrawer({
 
         {/* Scrollable Content */}
         <div className="flex-1 space-y-3.5 overflow-y-auto p-4 safe-mobile-pad">
+          {/* REAL-TIME MULTI-DEVICE SYNC (Firebase Firestore) */}
+          <div className={`rounded-2xl border-2 p-3.5 shadow-xs ${statusMeta.box}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <StatusIcon
+                  className={`h-5 w-5 shrink-0 ${
+                    cloudSyncStatus === 'connecting' ? 'animate-spin' : ''
+                  }`}
+                />
+                <div className="leading-tight">
+                  <div className="text-sm font-extrabold">Live Multi-Device Sync</div>
+                  <div className="text-[10px] font-semibold opacity-80">
+                    Mobile ↔ Laptop ↔ Tablet ↔ TV
+                  </div>
+                </div>
+              </div>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${statusMeta.badgeBg}`}>
+                {statusMeta.badge}
+              </span>
+            </div>
+
+            {cloudSyncMessage && (
+              <p className="mt-2 rounded-lg bg-white/70 px-2.5 py-1.5 text-[11px] font-semibold">
+                {cloudSyncMessage}
+              </p>
+            )}
+
+            {cloudSyncStatus === 'synced' || cloudSyncStatus === 'offline' ? (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSyncAll()}
+                  disabled={busy !== null}
+                  className="flex flex-1 min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-[#15803D] px-3 py-2 text-xs font-extrabold text-white hover:bg-[#166534] disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busy === 'fb-sync' ? 'animate-spin' : ''}`} />
+                  <span>{busy === 'fb-sync' ? 'Syncing...' : 'Sync All Bills Now'}</span>
+                </button>
+                {!isEnvFirebase && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnect()}
+                    disabled={busy !== null}
+                    className="min-h-[40px] rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            ) : null}
+
+            {!isEnvFirebase && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowFbSetup((v) => !v)}
+                  className="mt-2 flex w-full items-center justify-between rounded-lg bg-white/60 px-2.5 py-1.5 text-[11px] font-bold hover:bg-white cursor-pointer"
+                >
+                  <span>
+                    {cloudSyncStatus === 'synced'
+                      ? 'Edit Firebase Config'
+                      : 'Connect Firebase Firestore (Free Setup)'}
+                  </span>
+                  {showFbSetup ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+
+                {showFbSetup && (
+                  <div className="mt-2 space-y-2 rounded-xl border border-[#E7E2D9] bg-white p-3 text-[11px] text-slate-600">
+                    <ol className="list-decimal space-y-1 pl-4 leading-snug">
+                      <li>
+                        Open <strong>console.firebase.google.com</strong> (sign in as{' '}
+                        <strong>{SHOP_INFO.email}</strong>).
+                      </li>
+                      <li>Create a free project → add a <strong>Web app</strong> → copy the <code>firebaseConfig</code> code.</li>
+                      <li>In <strong>Firestore Database</strong> → Create database (start in test mode or allow read/write).</li>
+                      <li>Paste the copied <code>firebaseConfig</code> below & tap <strong>Connect Sync</strong> (do this once on Mobile & Laptop, OR add env vars in Netlify).</li>
+                    </ol>
+                    <textarea
+                      rows={5}
+                      value={fbInput}
+                      onChange={(e) => setFbInput(e.target.value)}
+                      placeholder={'{\n  "apiKey": "...",\n  "projectId": "...",\n  "appId": "..."\n}'}
+                      className="w-full rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] p-2 font-mono text-[10.5px] text-[#1E293B] focus:border-[#15803D] focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectFirebase()}
+                      disabled={!fbInput.trim() || busy !== null}
+                      className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#15803D] px-3 py-2 text-xs font-extrabold text-white hover:bg-[#166534] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Wifi className="h-4 w-4" />
+                      <span>{busy === 'fb-save' ? 'Connecting...' : 'Connect Sync / இணை'}</span>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {isEnvFirebase && (
+              <p className="mt-2 text-[10.5px] font-semibold opacity-80">
+                ✓ Configured via Netlify environment variables (auto-connects on every device).
+              </p>
+            )}
+          </div>
+
           {/* Linked Shop Email Card */}
           <div className="rounded-2xl border border-[#E7E2D9] bg-white p-3.5 shadow-xs">
             <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
               Shop Gmail / Drive Account
             </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 ring-1 ring-[#E7E2D9]">
+            <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2 ring-1 ring-[#E7E2D9]">
               <div className="flex min-w-0 items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-[#8B1E1E]" />
                 <span className="truncate text-sm font-extrabold text-[#1E293B]">
@@ -223,13 +423,13 @@ export function MailDriveDrawer({
               <div className="text-xs leading-relaxed">
                 <div className="font-extrabold">
                   {backupDueToday
-                    ? 'Backup pending for today / இன்று பேக்கப் செய்யவில்லை'
+                    ? 'JSON Backup pending today / இன்று பேக்கப் செய்யவில்லை'
                     : 'Backed up today! / இன்று பேக்கப் சேமிக்கப்பட்டது'}
                 </div>
                 <div className="mt-0.5 font-semibold opacity-90">
                   {lastBackupAt
                     ? `Last backup: ${new Date(lastBackupAt).toLocaleString('en-IN')}`
-                    : 'No backup downloaded yet on this device.'}
+                    : 'No JSON backup downloaded yet on this device.'}
                 </div>
                 <div className="mt-1 font-bold">
                   Today: {todayBills.length} {todayBills.length === 1 ? 'bill' : 'bills'} •{' '}
@@ -239,72 +439,7 @@ export function MailDriveDrawer({
             </div>
           </div>
 
-          {/* Direct Auto-Upload to Google Drive */}
-          <div className="rounded-2xl border-2 border-[#15803D]/30 bg-white p-3.5 shadow-xs">
-            <button
-              type="button"
-              onClick={() => void handleDirectUpload()}
-              disabled={busy !== null}
-              className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-[#15803D] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#166534] disabled:opacity-60 cursor-pointer"
-            >
-              <CloudUpload className="h-5 w-5 shrink-0" />
-              <span>
-                {busy === 'drive'
-                  ? 'Uploading to Google Drive...'
-                  : 'Upload Directly to Google Drive'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowSetup((v) => !v)}
-              className="mt-2 flex w-full items-center justify-between rounded-lg px-2 py-1 text-[11px] font-bold text-[#15803D] hover:bg-[#F0FDF4] cursor-pointer"
-            >
-              <span>
-                {googleClientId
-                  ? '✓ OAuth Client ID configured (Edit)'
-                  : 'One-Time Setup: Connect Google Drive API'}
-              </span>
-              {showSetup ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            </button>
-
-            {showSetup && (
-              <div className="mt-2 space-y-2 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] p-3 text-[11px] text-slate-600">
-                <ol className="list-decimal space-y-1 pl-4 leading-snug">
-                  <li>Open Google Cloud Console (signed in as <strong>{SHOP_INFO.email}</strong>).</li>
-                  <li>Enable <strong>Google Drive API</strong> and create an <strong>OAuth 2.0 Web Client ID</strong>.</li>
-                  <li>
-                    Add this site origin (
-                    <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">
-                      {typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4173'}
-                    </code>
-                    ) under <em>Authorized JavaScript origins</em>.
-                  </li>
-                  <li>Paste the Client ID below & tap <strong>Save</strong>.</li>
-                </ol>
-                <div className="flex gap-1.5 pt-1">
-                  <input
-                    type="text"
-                    value={clientIdInput}
-                    onChange={(e) => setClientIdInput(e.target.value)}
-                    placeholder="xxxx.apps.googleusercontent.com"
-                    className="min-w-0 flex-1 rounded-lg border border-[#E7E2D9] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#1E293B] focus:border-[#15803D] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveId()}
-                    disabled={busy !== null}
-                    className="flex shrink-0 items-center gap-1 rounded-lg bg-[#8B1E1E] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#6D1515] disabled:opacity-50 cursor-pointer"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>Save</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Standard Offline / Mobile Actions */}
+          {/* Standard Offline / Mobile / Drive Actions */}
           <div className="space-y-2">
             <button
               type="button"
@@ -355,21 +490,59 @@ export function MailDriveDrawer({
               <ExternalLink className="h-4 w-4 shrink-0 text-slate-400" />
             </button>
 
-            <a
-              href={SHOP_INFO.googleDriveUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-[#D97706]/30 bg-[#FFFBEB] px-4 py-2.5 text-left text-[#92400E] transition hover:bg-[#FEF3C7]"
-            >
-              <div className="flex items-center gap-3">
-                <Cloud className="h-5 w-5 shrink-0 text-[#D97706]" />
-                <div>
-                  <div className="text-sm font-extrabold">Open Google Drive</div>
-                  <div className="text-[11px] text-[#B45309]">Folder: Vijay-POS-Backups</div>
-                </div>
+            {/* Optional Direct Google Drive File Upload */}
+            <div className="rounded-xl border border-[#D97706]/30 bg-[#FFFBEB] p-2.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleDirectUpload()}
+                  disabled={busy !== null}
+                  className="flex flex-1 min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#D97706] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#B45309] disabled:opacity-60 cursor-pointer"
+                >
+                  <CloudUpload className="h-4 w-4" />
+                  <span>{busy === 'drive' ? 'Uploading...' : 'Upload JSON to Drive'}</span>
+                </button>
+                <a
+                  href={SHOP_INFO.googleDriveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#D97706]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#92400E] hover:bg-amber-50"
+                >
+                  <span>Open</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
               </div>
-              <ExternalLink className="h-4 w-4 shrink-0 text-[#B45309]" />
-            </a>
+              <button
+                type="button"
+                onClick={() => setShowDriveSetup((v) => !v)}
+                className="mt-1.5 flex w-full items-center justify-between px-1 text-[10.5px] font-bold text-[#92400E] cursor-pointer"
+              >
+                <span>
+                  {googleClientId ? '✓ Drive OAuth Client ID saved' : 'Drive OAuth setup (optional)'}
+                </span>
+                {showDriveSetup ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              </button>
+              {showDriveSetup && (
+                <div className="mt-1.5 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={clientIdInput}
+                    onChange={(e) => setClientIdInput(e.target.value)}
+                    placeholder="xxxx.apps.googleusercontent.com"
+                    className="min-w-0 flex-1 rounded-lg border border-[#FCD34D] bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-[#1E293B] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveId()}
+                    disabled={busy !== null}
+                    className="flex shrink-0 items-center gap-1 rounded-lg bg-[#8B1E1E] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                  >
+                    <Save className="h-3 w-3" />
+                    Save
+                  </button>
+                </div>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 gap-2 pt-0.5">
               <button

@@ -111,8 +111,8 @@ export const MillCalculator = memo(function MillCalculator({
               type="button"
               onClick={() => handleSelectOption(option)}
               className={`flex flex-col items-start rounded-xl border-2 px-2.5 py-2.5 text-left transition min-h-[44px] cursor-pointer ${isActive
-                  ? 'border-[#D97706] bg-[#D97706] text-white shadow-sm'
-                  : 'border-[#FDE68A] bg-white text-[#1E293B] hover:border-[#D97706]/60'
+                ? 'border-[#D97706] bg-[#D97706] text-white shadow-sm'
+                : 'border-[#FDE68A] bg-white text-[#1E293B] hover:border-[#D97706]/60'
                 }`}
             >
               <span className="text-xs font-extrabold leading-tight">
@@ -150,8 +150,8 @@ export const MillCalculator = memo(function MillCalculator({
                   type="button"
                   onClick={() => setSelectedSubId(sub.id)}
                   className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition min-h-[36px] cursor-pointer ${active
-                      ? 'border-[#92400E] bg-[#92400E] text-white shadow-xs'
-                      : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
+                    ? 'border-[#92400E] bg-[#92400E] text-white shadow-xs'
+                    : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
                     }`}
                 >
                   {sub.nameTa}
@@ -179,8 +179,8 @@ export const MillCalculator = memo(function MillCalculator({
               type="button"
               onClick={() => setWeightInput(String(kg))}
               className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${isMatch
-                  ? 'border-[#B45309] bg-[#B45309] text-white'
-                  : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
+                ? 'border-[#B45309] bg-[#B45309] text-white'
+                : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
                 }`}
             >
               {kg} kg

@@ -33,6 +33,8 @@ export interface BillItem {
 
 export interface Bill {
   id?: number;
+  syncId?: string;
+  updatedAt?: string;
   tokenNumber: number;
   dateKey: string; // YYYY-MM-DD (local)
   monthKey: string; // YYYY-MM (local)
@@ -46,6 +48,14 @@ export interface Bill {
   customerPhone?: string;
   chilliRateUsed: number;
   kitSummary?: string;
+}
+
+export function makeBillSyncId(
+  bill: Pick<Bill, 'syncId' | 'dateKey' | 'tokenNumber' | 'createdAt'>,
+): string {
+  if (bill.syncId && bill.syncId.trim()) return bill.syncId.trim();
+  const safeTime = bill.createdAt.replace(/[^0-9A-Za-z]/g, '');
+  return `${bill.dateKey}-t${bill.tokenNumber}-${safeTime}`;
 }
 
 export interface AppSetting {
@@ -71,6 +81,10 @@ class VijayBillingDB extends Dexie {
       bills: '++id, tokenNumber, dateKey, monthKey, paymentMode, createdAt',
       settings: 'key',
     });
+    this.version(2).stores({
+      bills: '++id, syncId, tokenNumber, dateKey, monthKey, paymentMode, createdAt',
+      settings: 'key',
+    });
   }
 }
 
@@ -82,7 +96,22 @@ export const SETTING_KEYS = {
   priceOverrides: 'price_overrides',
   adminPin: 'admin_pin',
   googleClientId: 'google_client_id',
+  firebaseConfig: 'firebase_config',
 } as const;
+
+export async function getFirebaseConfigRaw(): Promise<string> {
+  const row = await db.settings.get(SETTING_KEYS.firebaseConfig);
+  return row?.value?.trim() ?? '';
+}
+
+export async function saveFirebaseConfigRaw(raw: string): Promise<void> {
+  const clean = raw.trim();
+  if (!clean) {
+    await db.settings.delete(SETTING_KEYS.firebaseConfig);
+    return;
+  }
+  await db.settings.put({ key: SETTING_KEYS.firebaseConfig, value: clean });
+}
 
 export async function getAdminPin(): Promise<string> {
   const row = await db.settings.get(SETTING_KEYS.adminPin);

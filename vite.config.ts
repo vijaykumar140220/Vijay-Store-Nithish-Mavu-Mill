@@ -16,6 +16,7 @@ export default defineConfig({
           react: ['react', 'react-dom'],
           dexie: ['dexie', 'dexie-react-hooks'],
           icons: ['lucide-react'],
+          firebase: ['firebase/app', 'firebase/firestore'],
         },
       },
     },

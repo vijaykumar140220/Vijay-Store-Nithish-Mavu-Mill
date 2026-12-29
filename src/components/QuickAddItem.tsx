@@ -1,5 +1,5 @@
-import { memo, useRef, useState } from 'react';
-import { Flame, Plus, ShoppingBasket } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { Flame, Plus, ShoppingBasket, X } from 'lucide-react';
 import {
   QUICK_EXTRAS,
   type ChilliPowderOption,
@@ -31,7 +31,30 @@ export const QuickAddItem = memo(function QuickAddItem({
   const [qty, setQty] = useState('1');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<ItemCategory>('store');
+  const [pendingPowder, setPendingPowder] = useState<ChilliPowderOption | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!pendingPowder) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingPowder(null);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        onAddChilliPowder(pendingPowder);
+        setPendingPowder(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingPowder, onAddChilliPowder]);
+
+  const handleConfirmPowder = () => {
+    if (!pendingPowder) return;
+    onAddChilliPowder(pendingPowder);
+    setPendingPowder(null);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +93,7 @@ export const QuickAddItem = memo(function QuickAddItem({
             <button
               key={opt.id}
               type="button"
-              onClick={() => onAddChilliPowder(opt)}
+              onClick={() => setPendingPowder(opt)}
               className="flex flex-col items-start rounded-xl border-2 border-[#8B1E1E]/20 bg-white px-2 py-2 sm:px-3 text-left transition hover:-translate-y-0.5 hover:border-[#8B1E1E] hover:bg-[#8B1E1E] hover:text-white active:translate-y-0 min-h-[44px] cursor-pointer group"
             >
               <span className="text-xs sm:text-sm font-black leading-tight text-[#8B1E1E] group-hover:text-white">
@@ -176,6 +199,95 @@ export const QuickAddItem = memo(function QuickAddItem({
           </button>
         </div>
       </form>
+
+      {/* Confirmation Modal for Chilli Masala Powder */}
+      {pendingPowder && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-[1px]"
+          onClick={() => setPendingPowder(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="powder-confirm-title"
+        >
+          <div
+            className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-[#8B1E1E] px-4 py-3 text-white">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/20">
+                  <Flame className="h-4 w-4 text-[#FDE68A]" />
+                </div>
+                <div className="leading-tight">
+                  <h3 id="powder-confirm-title" className="text-sm font-extrabold">
+                    Add Chilli Masala Powder?
+                  </h3>
+                  <p className="text-[11px] font-semibold text-[#FDE68A]">
+                    மிளகாய் மசாலா தூள் சேர்க்கவா?
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingPowder(null)}
+                aria-label="Close confirmation"
+                className="rounded-lg p-1 text-white/80 hover:bg-white/15 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4">
+              <div className="rounded-xl border border-[#8B1E1E]/20 bg-[#FDF2F2] p-3.5 text-sm">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-extrabold text-[#8B1E1E]">{pendingPowder.nameTa}</div>
+                    <div className="text-xs font-semibold text-slate-600">
+                      {pendingPowder.nameEn}
+                    </div>
+                  </div>
+                  <span className="rounded-lg bg-white px-2.5 py-1 text-xs font-extrabold text-[#8B1E1E] ring-1 ring-[#8B1E1E]/20">
+                    {pendingPowder.qtyLabel}
+                  </span>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-between border-t border-[#8B1E1E]/15 pt-2">
+                  <span className="text-xs font-extrabold uppercase text-[#166534]">
+                    Amount / தொகை
+                  </span>
+                  <span className="text-2xl font-black text-[#15803D]">
+                    {formatINR(pendingPowder.price)}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-center text-[11px] text-slate-400">
+                Press <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">Enter</kbd> to confirm or{' '}
+                <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">Esc</kbd> to cancel
+              </p>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingPowder(null)}
+                  className="flex min-h-[44px] flex-col items-center justify-center rounded-xl border border-[#E7E2D9] bg-white px-4 py-2 text-sm font-extrabold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <span>Cancel</span>
+                  <span className="text-[10px] font-semibold text-slate-500">வேண்டாம்</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmPowder}
+                  className="flex min-h-[44px] flex-col items-center justify-center rounded-xl bg-[#8B1E1E] px-4 py-2 text-sm font-extrabold text-white shadow-sm hover:bg-[#6D1515] cursor-pointer"
+                >
+                  <span>Yes, Add</span>
+                  <span className="text-[10px] font-semibold text-[#FDE68A]">ஆம், சேர்</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 });

@@ -23,20 +23,25 @@ import {
   exportBackupPayload,
   getAdminPin,
   getChilliRate,
+  getFirebaseConfigRaw,
   getGoogleClientId,
   getLastBackupAt,
   getNextTokenNumber,
   getPriceOverrides,
+  makeBillSyncId,
   restoreBackupPayload,
   saveAdminPin,
   saveChilliRate,
+  saveFirebaseConfigRaw,
   saveGoogleClientId,
   savePriceOverrides,
+  SETTING_KEYS,
   type BackupPayload,
   type Bill,
   type BillItem,
   type PriceOverrides,
 } from './db/database';
+import type { CloudSyncStatus, FirebaseWebConfig } from './utils/firebaseSync';
 import {
   uploadBackupToGoogleDrive,
   type CustomerSuggestion,
@@ -117,6 +122,10 @@ export default function App() {
   const [chilliRate, setChilliRate] = useState<number>(DEFAULT_CHILLI_RATE);
   const [adminPin, setAdminPin] = useState<string>(ADMIN_DELETE_PASSWORD);
   const [googleClientId, setGoogleClientId] = useState<string>('');
+  const [firebaseConfigRaw, setFirebaseConfigRaw] = useState<string>('');
+  const [isEnvFirebase, setIsEnvFirebase] = useState<boolean>(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('unconfigured');
+  const [cloudSyncMessage, setCloudSyncMessage] = useState<string | null>(null);
   const [priceOverrides, setPriceOverrides] = useState<PriceOverrides | null>(null);
   const [showEditPrices, setShowEditPrices] = useState(false);
   const [showBackupDrawer, setShowBackupDrawer] = useState(false);
@@ -225,7 +234,40 @@ export default function App() {
     [lastBackupAt, todayKey],
   );
 
-  // Load initial settings, request persistent offline storage, & get next token
+  // Connect helper: dynamically loads firebaseSync so unconfigured offline devices stay instant
+  const connectFirebase = useCallback(
+    async (config: FirebaseWebConfig) => {
+      const mod = await import('./utils/firebaseSync');
+      await mod.startFirebaseSync(config, {
+        onStatus: (status, message) => {
+          setCloudSyncStatus(status);
+          setCloudSyncMessage(message ?? null);
+        },
+        onRemoteSetting: (key, value) => {
+          if (key === SETTING_KEYS.chilliRate) {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed) && parsed > 0) setChilliRate(parsed);
+          } else if (key === SETTING_KEYS.priceOverrides) {
+            try {
+              setPriceOverrides(JSON.parse(value) as PriceOverrides);
+            } catch {
+              // ignore malformed remote override
+            }
+          } else if (key === SETTING_KEYS.adminPin) {
+            if (value.trim().length >= 4) setAdminPin(value.trim());
+          }
+        },
+        onBillsUpdated: () => {
+          void getNextTokenNumber(getLocalDateKey())
+            .then((next) => setTokenNumber(next))
+            .catch(() => {});
+        },
+      });
+    },
+    [],
+  );
+
+  // Load initial settings, request persistent offline storage, get next token & auto-connect Firebase
   useEffect(() => {
     let alive = true;
     // Ask browser not to auto-evict IndexedDB offline data when disk is low
@@ -236,13 +278,14 @@ export default function App() {
     }
     (async () => {
       try {
-        const [rate, backup, nextToken, overrides, pin, clientId] = await Promise.all([
+        const [rate, backup, nextToken, overrides, pin, clientId, fbRaw] = await Promise.all([
           getChilliRate(),
           getLastBackupAt(),
           getNextTokenNumber(todayKey),
           getPriceOverrides(),
           getAdminPin(),
           getGoogleClientId(),
+          getFirebaseConfigRaw(),
         ]);
         if (!alive) return;
         setChilliRate(rate);
@@ -251,6 +294,25 @@ export default function App() {
         setPriceOverrides(overrides);
         setAdminPin(pin);
         setGoogleClientId(clientId);
+        setFirebaseConfigRaw(fbRaw);
+
+        // Auto-connect to Firebase if env vars or saved config exist
+        const mod = await import('./utils/firebaseSync');
+        const envCfg = mod.getEnvFirebaseConfig();
+        if (envCfg) {
+          setIsEnvFirebase(true);
+          await connectFirebase(envCfg);
+        } else if (fbRaw) {
+          try {
+            const parsedCfg = mod.parseFirebaseConfig(fbRaw);
+            await connectFirebase(parsedCfg);
+          } catch (cfgErr) {
+            setCloudSyncStatus('error');
+            setCloudSyncMessage(
+              cfgErr instanceof Error ? cfgErr.message : 'Invalid saved Firebase config.',
+            );
+          }
+        }
       } catch (err) {
         console.error('Failed to load initial POS state:', err);
         if (alive) {
@@ -263,10 +325,33 @@ export default function App() {
         }
       }
     })();
+
+    const onOnline = () => {
+      void import('./utils/firebaseSync').then((mod) => {
+        if (mod.isFirebaseConnected()) {
+          setCloudSyncStatus('synced');
+          setCloudSyncMessage(null);
+          void mod.pushAllLocalBillsToCloud().catch(() => {});
+        }
+      });
+    };
+    const onOffline = () => {
+      void import('./utils/firebaseSync').then((mod) => {
+        if (mod.isFirebaseConnected()) {
+          setCloudSyncStatus('offline');
+          setCloudSyncMessage('Working offline — bills will sync automatically when online.');
+        }
+      });
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
     return () => {
       alive = false;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
     };
-  }, [todayKey, showToast]);
+  }, [todayKey, showToast, connectFirebase]);
 
   // Keep token number synced if a new day starts while app stays open or bills deleted
   const refreshNextToken = useCallback(async () => {
@@ -283,10 +368,12 @@ export default function App() {
     (newRate: number) => {
       const clean = Math.max(0, Math.round(newRate));
       setChilliRate(clean);
-      void saveChilliRate(clean).catch((err) => {
-        console.error('Failed to save chilli rate:', err);
-        showToast('Could not save chilli rate locally', 'info');
-      });
+      void saveChilliRate(clean)
+        .then(() => import('./utils/firebaseSync').then((m) => m.pushSettingToCloud(SETTING_KEYS.chilliRate, String(clean))))
+        .catch((err) => {
+          console.error('Failed to save chilli rate:', err);
+          showToast('Could not save chilli rate locally', 'info');
+        });
 
       setBillItems((prev) => {
         let changed = false;
@@ -736,14 +823,26 @@ export default function App() {
     };
   }, [billItems, chilliRate, customerName, customerPhone, paymentMode, savedCreatedAt, tokenNumber]);
 
-  // Persist current bill to Dexie (creates or updates saved bill)
+  // Persist current bill to Dexie (and push to Firebase Cloud Sync if connected)
   const ensureCurrentBillSaved = useCallback(async (): Promise<Bill | null> => {
     if (billItems.length === 0) return null;
     try {
       const data = buildCurrentBill();
+      const updatedAt = new Date().toISOString();
       if (savedBillId !== null) {
-        await db.bills.put({ ...data, id: savedBillId });
-        return { ...data, id: savedBillId };
+        const existingLocal = await db.bills.get(savedBillId);
+        const syncId = makeBillSyncId({
+          syncId: existingLocal?.syncId,
+          dateKey: data.dateKey,
+          tokenNumber: data.tokenNumber,
+          createdAt: data.createdAt,
+        });
+        const full: Bill = { ...data, id: savedBillId, syncId, updatedAt };
+        await db.bills.put(full);
+        void import('./utils/firebaseSync')
+          .then((m) => m.pushBillToCloud(full))
+          .catch(() => {});
+        return full;
       }
       // Check fresh token number just in case date rolled over
       const today = getLocalDateKey();
@@ -753,12 +852,21 @@ export default function App() {
         .filter((b) => b.tokenNumber === tokenNumber)
         .count();
       const finalToken = existingWithToken > 0 ? await getNextTokenNumber(today) : tokenNumber;
-      const payload: Omit<Bill, 'id'> = { ...data, tokenNumber: finalToken };
+      const syncId = makeBillSyncId({
+        dateKey: data.dateKey,
+        tokenNumber: finalToken,
+        createdAt: data.createdAt,
+      });
+      const payload: Omit<Bill, 'id'> = { ...data, tokenNumber: finalToken, syncId, updatedAt };
       const newId = await db.bills.add(payload);
+      const savedBill: Bill = { ...payload, id: Number(newId) };
       setTokenNumber(finalToken);
       setSavedBillId(Number(newId));
       setSavedCreatedAt(payload.createdAt);
-      return { ...payload, id: Number(newId) };
+      void import('./utils/firebaseSync')
+        .then((m) => m.pushBillToCloud(savedBill))
+        .catch(() => {});
+      return savedBill;
     } catch (err) {
       console.error('Failed to save bill:', err);
       showToast(
@@ -1041,9 +1149,20 @@ export default function App() {
       try {
         await savePriceOverrides(overrides);
         setPriceOverrides(overrides);
+        void import('./utils/firebaseSync')
+          .then((m) =>
+            m.pushSettingToCloud(
+              SETTING_KEYS.priceOverrides,
+              overrides ? JSON.stringify(overrides) : null,
+            ),
+          )
+          .catch(() => {});
         if (newPin && newPin.trim().length >= 4) {
           await saveAdminPin(newPin.trim());
           setAdminPin(newPin.trim());
+          void import('./utils/firebaseSync')
+            .then((m) => m.pushSettingToCloud(SETTING_KEYS.adminPin, newPin.trim()))
+            .catch(() => {});
         }
         showToast(
           newPin
@@ -1195,11 +1314,74 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleSaveFirebaseConfig = useCallback(
+    async (raw: string) => {
+      try {
+        const mod = await import('./utils/firebaseSync');
+        const cfg = mod.parseFirebaseConfig(raw);
+        await saveFirebaseConfigRaw(raw);
+        setFirebaseConfigRaw(raw);
+        await connectFirebase(cfg);
+        showToast(
+          'Connected to Firebase Live Sync!',
+          'success',
+          'Bills now sync automatically across Mobile, Laptop, Tablet & TV',
+          5000,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid Firebase config.';
+        setCloudSyncStatus('error');
+        setCloudSyncMessage(msg);
+        showToast('Firebase connection failed', 'info', msg, 5500);
+      }
+    },
+    [connectFirebase, showToast],
+  );
+
+  const handleSyncAllNow = useCallback(async () => {
+    try {
+      const mod = await import('./utils/firebaseSync');
+      if (!mod.isFirebaseConnected()) {
+        showToast('Cloud sync is not connected yet', 'info');
+        return;
+      }
+      const count = await mod.pushAllLocalBillsToCloud();
+      setCloudSyncStatus('synced');
+      setCloudSyncMessage(null);
+      showToast(
+        `Synced ${count} bill${count === 1 ? '' : 's'} to Cloud!`,
+        'success',
+        'All devices are now up to date',
+        4000,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync failed — check internet.';
+      showToast('Sync failed', 'info', msg, 5000);
+    }
+  }, [showToast]);
+
+  const handleDisconnectFirebase = useCallback(async () => {
+    const mod = await import('./utils/firebaseSync');
+    await mod.disconnectFirebaseSync();
+    await saveFirebaseConfigRaw('');
+    setFirebaseConfigRaw('');
+    setCloudSyncStatus('unconfigured');
+    setCloudSyncMessage(null);
+    showToast('Disconnected cloud sync (local bills kept safe)', 'info');
+  }, [showToast]);
+
   // Reports callbacks
   const handleUpdateBillPaymentMode = useCallback(
     async (billId: number, mode: PaymentMode) => {
       try {
-        await db.bills.update(billId, { paymentMode: mode });
+        const updatedAt = new Date().toISOString();
+        await db.bills.update(billId, { paymentMode: mode, updatedAt });
+        const updated = await db.bills.get(billId);
+        if (updated) {
+          void import('./utils/firebaseSync')
+            .then((m) => m.pushBillToCloud(updated))
+            .catch(() => {});
+        }
         showToast(`Payment mode updated to ${mode.toUpperCase()}`);
       } catch (err) {
         console.error('Failed to update payment mode:', err);
@@ -1212,7 +1394,13 @@ export default function App() {
   const handleDeleteSavedBill = useCallback(
     async (billId: number) => {
       try {
+        const existing = await db.bills.get(billId);
         await db.bills.delete(billId);
+        if (existing) {
+          void import('./utils/firebaseSync')
+            .then((m) => m.deleteBillFromCloud(existing))
+            .catch(() => {});
+        }
         if (savedBillId === billId) {
           setSavedBillId(null);
         }
@@ -1290,6 +1478,7 @@ export default function App() {
           onChilliRateChange={handleChilliRateChange}
           onOpenBackupDrawer={handleOpenBackupDrawer}
           backupDueToday={backupDueToday}
+          cloudSyncStatus={cloudSyncStatus}
           todayTotal={todaySummary.total}
           todayBillsCount={todaySummary.count}
         />
@@ -1452,12 +1641,19 @@ export default function App() {
           <MailDriveDrawer
             lastBackupAt={lastBackupAt}
             googleClientId={googleClientId}
+            cloudSyncStatus={cloudSyncStatus}
+            cloudSyncMessage={cloudSyncMessage}
+            firebaseConfigRaw={firebaseConfigRaw}
+            isEnvFirebase={isEnvFirebase}
             todayBills={todayBills}
             onClose={() => setShowBackupDrawer(false)}
             onDownloadBackup={handleBackup}
             onShareBackup={handleShareBackup}
             onDirectUploadDrive={handleDirectUploadDrive}
             onSaveGoogleClientId={handleSaveGoogleClientId}
+            onSaveFirebaseConfig={handleSaveFirebaseConfig}
+            onSyncAllNow={handleSyncAllNow}
+            onDisconnectFirebase={handleDisconnectFirebase}
             onOpenRestore={() => setShowRestoreFromDrawer(true)}
             onToast={showToast}
           />
