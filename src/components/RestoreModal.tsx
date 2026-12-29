@@ -1,14 +1,14 @@
 import { useRef, useState } from 'react';
 import { AlertTriangle, Lock, Upload, X } from 'lucide-react';
-import { ADMIN_DELETE_PASSWORD } from '../data/catalog';
 import { validateBackupPayload, type BackupPayload } from '../db/database';
 
 interface RestoreModalProps {
+  adminPin: string;
   onClose: () => void;
   onConfirmRestore: (payload: BackupPayload, mode: 'merge' | 'replace') => Promise<void>;
 }
 
-export function RestoreModal({ onClose, onConfirmRestore }: RestoreModalProps) {
+export function RestoreModal({ adminPin, onClose, onConfirmRestore }: RestoreModalProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [payload, setPayload] = useState<BackupPayload | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -38,7 +38,7 @@ export function RestoreModal({ onClose, onConfirmRestore }: RestoreModalProps) {
 
   const handleRestore = async () => {
     if (!payload) return;
-    if (mode === 'replace' && password.trim() !== ADMIN_DELETE_PASSWORD) {
+    if (mode === 'replace' && password.trim() !== adminPin) {
       setError('Incorrect admin password for Replace All! / தவறான கடவுச்சொல்!');
       return;
     }

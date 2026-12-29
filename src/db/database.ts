@@ -1,5 +1,15 @@
 import Dexie, { type EntityTable } from 'dexie';
-import { DEFAULT_CHILLI_RATE, type ItemCategory, type PaymentMode } from '../data/catalog';
+import {
+  ADMIN_DELETE_PASSWORD,
+  DEFAULT_CHILLI_RATE,
+  type AsafoetidaOption,
+  type ChilliPowderOption,
+  type ItemCategory,
+  type MasalaKit,
+  type MillRateOption,
+  type PaymentMode,
+  type SeeyakaiKit,
+} from '../data/catalog';
 import { getLocalDateKey } from '../utils/format';
 
 export interface BillItem {
@@ -16,6 +26,7 @@ export interface BillItem {
   asafoetidaId?: 'small' | 'medium' | 'big';
   manualPriceOverride?: boolean;
   kitTag?: string;
+  kitGroup?: 'chilli' | 'seeyakai';
   baseQtyLabel?: string;
   baseAmount?: number;
 }
@@ -68,7 +79,70 @@ export const db = new VijayBillingDB();
 export const SETTING_KEYS = {
   chilliRate: 'daily_chilli_rate',
   lastBackupAt: 'last_backup_at',
+  priceOverrides: 'price_overrides',
+  adminPin: 'admin_pin',
+  googleClientId: 'google_client_id',
 } as const;
+
+export async function getAdminPin(): Promise<string> {
+  const row = await db.settings.get(SETTING_KEYS.adminPin);
+  const val = row?.value?.trim();
+  return val && val.length >= 4 ? val : ADMIN_DELETE_PASSWORD;
+}
+
+export async function saveAdminPin(pin: string): Promise<void> {
+  const clean = pin.trim();
+  if (!clean) {
+    await db.settings.delete(SETTING_KEYS.adminPin);
+    return;
+  }
+  await db.settings.put({ key: SETTING_KEYS.adminPin, value: clean });
+}
+
+export async function getGoogleClientId(): Promise<string> {
+  const row = await db.settings.get(SETTING_KEYS.googleClientId);
+  return row?.value?.trim() ?? '';
+}
+
+export async function saveGoogleClientId(clientId: string): Promise<void> {
+  const clean = clientId.trim();
+  if (!clean) {
+    await db.settings.delete(SETTING_KEYS.googleClientId);
+    return;
+  }
+  await db.settings.put({ key: SETTING_KEYS.googleClientId, value: clean });
+}
+
+export interface PriceOverrides {
+  kits?: Partial<Record<MasalaKit['id'], Record<string, number>>>;
+  seeyakaiKits?: Partial<Record<SeeyakaiKit['id'], Record<string, number>>>;
+  chilliPowder?: Partial<Record<ChilliPowderOption['id'], number>>;
+  millRates?: Partial<Record<MillRateOption['id'], number>>;
+  asafoetida?: Partial<Record<AsafoetidaOption['id'], number>>;
+  chilliRateOptions?: number[];
+}
+
+export async function getPriceOverrides(): Promise<PriceOverrides | null> {
+  const row = await db.settings.get(SETTING_KEYS.priceOverrides);
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value) as PriceOverrides;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePriceOverrides(overrides: PriceOverrides | null): Promise<void> {
+  if (!overrides) {
+    await db.settings.delete(SETTING_KEYS.priceOverrides);
+    return;
+  }
+  await db.settings.put({
+    key: SETTING_KEYS.priceOverrides,
+    value: JSON.stringify(overrides),
+  });
+}
 
 export async function getChilliRate(): Promise<number> {
   const row = await db.settings.get(SETTING_KEYS.chilliRate);
@@ -223,7 +297,12 @@ export async function restoreBackupPayload(
       await db.bills.bulkAdd(toAdd);
     }
     for (const setting of payload.settings) {
-      if (setting.key === SETTING_KEYS.chilliRate) {
+      if (
+        setting.key === SETTING_KEYS.chilliRate ||
+        setting.key === SETTING_KEYS.priceOverrides ||
+        setting.key === SETTING_KEYS.adminPin ||
+        setting.key === SETTING_KEYS.googleClientId
+      ) {
         await db.settings.put(setting);
       }
     }

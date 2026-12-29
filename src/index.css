@@ -21,6 +21,34 @@
     font-family: var(--font-sans);
     background-color: #FAF8F5;
     color: #1E293B;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: hidden;
+  }
+
+  body {
+    overflow-x: hidden;
+    min-height: 100dvh;
+  }
+
+  /* Smart TV / Full HD+ readability scaling (1080p–4K displays) */
+  @media (min-width: 1920px) {
+    html {
+      font-size: 18px;
+    }
+  }
+  @media (min-width: 2560px) {
+    html {
+      font-size: 21px;
+    }
+  }
+
+  /* Clear keyboard / Smart TV remote focus ring */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 3px solid #FBBF24;
+    outline-offset: 2px;
   }
 
   /* Clean number input spinners */
@@ -50,7 +78,7 @@
   background: #B9AE9E;
 }
 
-/* Toast entrance animation */
+/* Animations */
 @keyframes slideUpFade {
   from {
     opacity: 0;
@@ -62,8 +90,28 @@
   }
 }
 
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
 .toast-enter {
   animation: slideUpFade 0.2s ease-out forwards;
+}
+
+.drawer-enter {
+  animation: slideInRight 0.22s ease-out forwards;
+}
+
+/* Safe mobile bottom spacing */
+@media (max-width: 639px) {
+  .safe-mobile-pad {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
 }
 
 /* ============================================
@@ -83,10 +131,12 @@
   body {
     width: 76mm !important;
     min-width: 0 !important;
+    font-size: 11px !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #FFFFFF !important;
     color: #000000 !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

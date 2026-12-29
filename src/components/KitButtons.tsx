@@ -1,17 +1,27 @@
 import { memo, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Flame, PackagePlus } from 'lucide-react';
-import { MASALA_KITS, computeKitTotals, type MasalaKit } from '../data/catalog';
+import { Check, ChevronDown, ChevronUp, Flame, PackagePlus, Settings2, X } from 'lucide-react';
+import { computeKitTotals, type MasalaKit } from '../data/catalog';
 import { formatINR } from '../utils/format';
 
 interface KitButtonsProps {
+  kits: MasalaKit[];
   chilliRate: number;
   activeKitTag: string | null;
   onAddKit: (kit: MasalaKit) => void;
+  onRemoveKit: () => void;
+  onEditPrices: () => void;
 }
 
-export const KitButtons = memo(function KitButtons({ chilliRate, activeKitTag, onAddKit }: KitButtonsProps) {
+export const KitButtons = memo(function KitButtons({
+  kits,
+  chilliRate,
+  activeKitTag,
+  onAddKit,
+  onRemoveKit,
+  onEditPrices,
+}: KitButtonsProps) {
   const [previewKitId, setPreviewKitId] = useState<string | null>(null);
-  const previewKit = MASALA_KITS.find((k) => k.id === previewKitId) ?? null;
+  const previewKit = kits.find((k) => k.id === previewKitId) ?? null;
 
   return (
     <section className="rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-sm">
@@ -30,11 +40,20 @@ export const KitButtons = memo(function KitButtons({ chilliRate, activeKitTag, o
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={onEditPrices}
+          title="Permanently edit default kit, spice, and mill prices (password required)"
+          className="flex items-center gap-1.5 rounded-xl border border-[#8B1E1E]/25 bg-[#FDF2F2] px-3 py-1.5 text-xs font-extrabold text-[#8B1E1E] transition hover:bg-[#8B1E1E] hover:text-white cursor-pointer"
+        >
+          <Settings2 className="h-3.5 w-3.5" />
+          <span>Edit Prices</span>
+        </button>
       </div>
 
       {/* 3 Big Preset Buttons */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {MASALA_KITS.map((kit) => {
+        {kits.map((kit) => {
           const totals = computeKitTotals(kit, chilliRate);
           const chilliPrice = Math.round(kit.chilliWeightKg * chilliRate);
           const isPreviewing = previewKitId === kit.id;
@@ -92,23 +111,36 @@ export const KitButtons = memo(function KitButtons({ chilliRate, activeKitTag, o
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setPreviewKitId(isPreviewing ? null : kit.id)}
-                className="mt-1 flex items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-[#FAF8F5] hover:text-[#8B1E1E] cursor-pointer"
-              >
-                {isPreviewing ? (
-                  <>
-                    <ChevronUp className="h-3.5 w-3.5" />
-                    Hide 14 items
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                    View 14 items
-                  </>
+              <div className="mt-1 flex items-center justify-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPreviewKitId(isPreviewing ? null : kit.id)}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-[#FAF8F5] hover:text-[#8B1E1E] cursor-pointer"
+                >
+                  {isPreviewing ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      Hide 14 items
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      View 14 items
+                    </>
+                  )}
+                </button>
+                {isSelected && (
+                  <button
+                    type="button"
+                    onClick={onRemoveKit}
+                    title={`Remove ${kit.titleEn} from current bill`}
+                    className="flex items-center gap-0.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-700 transition hover:bg-red-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Remove</span>
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           );
         })}

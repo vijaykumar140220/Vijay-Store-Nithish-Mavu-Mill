@@ -25,6 +25,7 @@ export function ThermalReceipt({ bill }: ThermalReceiptProps) {
         </div>
         <div style={{ fontSize: '10px', marginTop: '2px' }}>{SHOP_INFO.address}</div>
         <div style={{ fontSize: '10px', fontWeight: 700 }}>Ph: {SHOP_INFO.phone}</div>
+        <div style={{ fontSize: '9px', marginTop: '1px' }}>{SHOP_INFO.email}</div>
       </div>
 
       <div style={{ borderTop: '1px dashed #000', margin: '5px 0' }} />

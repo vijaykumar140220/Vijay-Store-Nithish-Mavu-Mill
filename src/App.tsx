@@ -1,35 +1,52 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CheckCircle2, Info, X } from 'lucide-react';
+import { ArrowDown, CheckCircle2, Info, X } from 'lucide-react';
 import {
+  ADMIN_DELETE_PASSWORD,
   DEFAULT_CHILLI_RATE,
-  MASALA_KITS,
   PAYMENT_MODE_LABELS,
+  SHOP_INFO,
+  resolveCatalog,
   type AsafoetidaOption,
+  type ChilliPowderOption,
   type ItemCategory,
   type MasalaKit,
   type MillRateOption,
+  type MillSubItem,
   type PaymentMode,
   type QuickExtraItem,
+  type SeeyakaiKit,
 } from './data/catalog';
 import {
   calculateTotals,
   db,
   exportBackupPayload,
+  getAdminPin,
   getChilliRate,
+  getGoogleClientId,
   getLastBackupAt,
   getNextTokenNumber,
+  getPriceOverrides,
   restoreBackupPayload,
+  saveAdminPin,
   saveChilliRate,
+  saveGoogleClientId,
+  savePriceOverrides,
   type BackupPayload,
   type Bill,
   type BillItem,
+  type PriceOverrides,
 } from './db/database';
+import {
+  uploadBackupToGoogleDrive,
+  type CustomerSuggestion,
+} from './utils/googleDrive';
 import {
   formatINR,
   getLocalDateKey,
   getLocalMonthKey,
   openWhatsAppShare,
+  shareBackupFile,
   triggerDownload,
 } from './utils/format';
 import {
@@ -40,10 +57,12 @@ import {
 } from './utils/quantity';
 import { Header, type ActiveTab } from './components/Header';
 import { KitButtons } from './components/KitButtons';
+import { SeeyakaiKitButtons } from './components/SeeyakaiKitButtons';
 import { MillCalculator } from './components/MillCalculator';
 import { QuickAddItem } from './components/QuickAddItem';
 import { BillTable } from './components/BillTable';
 import { BillActions } from './components/BillActions';
+import { DeletedItemsTray } from './components/DeletedItemsTray';
 import { ThermalReceipt } from './components/ThermalReceipt';
 import {
   ConfirmActionModal,
@@ -52,6 +71,15 @@ import {
 
 const ReportsView = lazy(() =>
   import('./components/ReportsView').then((m) => ({ default: m.ReportsView })),
+);
+const EditPricesModal = lazy(() =>
+  import('./components/EditPricesModal').then((m) => ({ default: m.EditPricesModal })),
+);
+const MailDriveDrawer = lazy(() =>
+  import('./components/MailDriveDrawer').then((m) => ({ default: m.MailDriveDrawer })),
+);
+const RestoreModal = lazy(() =>
+  import('./components/RestoreModal').then((m) => ({ default: m.RestoreModal })),
 );
 
 function makeId(prefix: string) {
@@ -75,7 +103,8 @@ function summarizeBillKits(items: BillItem[]): string {
 
   const parts: string[] = [];
   for (const [tag, count] of tags.entries()) {
-    const kitCount = Math.max(1, Math.round(count / 14));
+    const unitSize = tag.toLowerCase().includes('seeyakai') ? 18 : 14;
+    const kitCount = Math.max(1, Math.round(count / unitSize));
     parts.push(kitCount > 1 ? `${kitCount}× ${tag}` : tag);
   }
   if (hasStandaloneMill) parts.push('Mill Grinding');
@@ -86,9 +115,16 @@ function summarizeBillKits(items: BillItem[]): string {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('billing');
   const [chilliRate, setChilliRate] = useState<number>(DEFAULT_CHILLI_RATE);
+  const [adminPin, setAdminPin] = useState<string>(ADMIN_DELETE_PASSWORD);
+  const [googleClientId, setGoogleClientId] = useState<string>('');
+  const [priceOverrides, setPriceOverrides] = useState<PriceOverrides | null>(null);
+  const [showEditPrices, setShowEditPrices] = useState(false);
+  const [showBackupDrawer, setShowBackupDrawer] = useState(false);
+  const [showRestoreFromDrawer, setShowRestoreFromDrawer] = useState(false);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
   const [tokenNumber, setTokenNumber] = useState<number>(1);
   const [billItems, setBillItems] = useState<BillItem[]>([]);
+  const [deletedEntries, setDeletedEntries] = useState<{ item: BillItem; originalIndex: number }[]>([]);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('cash');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -102,6 +138,16 @@ export default function App() {
     tone: 'success' | 'info';
   } | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const billSectionRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBillSection = useCallback((onlyOnMobile = true) => {
+    if (onlyOnMobile && window.innerWidth >= 1024) return;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        billSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  }, []);
 
   const todayKey = getLocalDateKey();
   const todayBills = useLiveQuery(
@@ -110,16 +156,59 @@ export default function App() {
     [] as Bill[],
   );
 
+  // Build unique repeat-customer list for auto-complete (#3)
+  const customers = useLiveQuery(
+    async (): Promise<CustomerSuggestion[]> => {
+      try {
+        const all = await db.bills.toArray();
+        const map = new Map<string, CustomerSuggestion>();
+        for (const b of all) {
+          const name = (b.customerName ?? '').trim();
+          const phone = (b.customerPhone ?? '').trim();
+          if (!name && !phone) continue;
+          const key = phone || name.toLowerCase();
+          const existing = map.get(key);
+          if (existing) {
+            existing.count += 1;
+            if (name && !existing.name) existing.name = name;
+            if (phone && !existing.phone) existing.phone = phone;
+          } else {
+            map.set(key, { key, name, phone, count: 1 });
+          }
+        }
+        return Array.from(map.values()).sort((a, b) => b.count - a.count);
+      } catch (err) {
+        console.error('Failed to load customer suggestions:', err);
+        return [];
+      }
+    },
+    [],
+    [] as CustomerSuggestion[],
+  );
+
+  const deletedItems = useMemo(() => deletedEntries.map((e) => e.item), [deletedEntries]);
+
   const todaySummary = useMemo(() => {
     const total = todayBills.reduce((acc, b) => acc + b.grandTotal, 0);
     return { total, count: todayBills.length };
   }, [todayBills]);
 
+  const catalog = useMemo(() => resolveCatalog(priceOverrides), [priceOverrides]);
+
   const totals = useMemo(() => calculateTotals(billItems), [billItems]);
 
   const activeKitTag = useMemo(() => {
-    const firstKitItem = billItems.find((it) => it.kitTag);
-    return firstKitItem?.kitTag ?? null;
+    const firstChilli = billItems.find(
+      (it) => it.kitGroup === 'chilli' || (it.kitTag && !it.kitTag.toLowerCase().includes('seeyakai')),
+    );
+    return firstChilli?.kitTag ?? null;
+  }, [billItems]);
+
+  const activeSeeyakaiTag = useMemo(() => {
+    const firstSeeyakai = billItems.find(
+      (it) => it.kitGroup === 'seeyakai' || (it.kitTag && it.kitTag.toLowerCase().includes('seeyakai')),
+    );
+    return firstSeeyakai?.kitTag ?? null;
   }, [billItems]);
 
   const showToast = useCallback(
@@ -131,20 +220,37 @@ export default function App() {
     [],
   );
 
-  // Load initial settings & token number
+  const backupDueToday = useMemo(
+    () => !lastBackupAt || getLocalDateKey(new Date(lastBackupAt)) !== todayKey,
+    [lastBackupAt, todayKey],
+  );
+
+  // Load initial settings, request persistent offline storage, & get next token
   useEffect(() => {
     let alive = true;
+    // Ask browser not to auto-evict IndexedDB offline data when disk is low
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      void navigator.storage.persist().catch(() => {
+        // Optional browser API; ignore if unsupported
+      });
+    }
     (async () => {
       try {
-        const [rate, backup, nextToken] = await Promise.all([
+        const [rate, backup, nextToken, overrides, pin, clientId] = await Promise.all([
           getChilliRate(),
           getLastBackupAt(),
           getNextTokenNumber(todayKey),
+          getPriceOverrides(),
+          getAdminPin(),
+          getGoogleClientId(),
         ]);
         if (!alive) return;
         setChilliRate(rate);
         setLastBackupAt(backup);
         setTokenNumber(nextToken);
+        setPriceOverrides(overrides);
+        setAdminPin(pin);
+        setGoogleClientId(clientId);
       } catch (err) {
         console.error('Failed to load initial POS state:', err);
         if (alive) {
@@ -225,6 +331,7 @@ export default function App() {
           asafoetidaId: tpl.asafoetidaId,
           manualPriceOverride: false,
           kitTag: kit.titleEn,
+          kitGroup: 'chilli' as const,
           baseQtyLabel: tpl.qtyLabel,
           baseAmount: initialAmount,
         };
@@ -232,28 +339,106 @@ export default function App() {
       const hadPrevKit = activeKitTag !== null;
       const prevKitLabel = activeKitTag;
       setBillItems((prev) => {
-        const nonKitRows = prev.filter((it) => !it.kitTag);
-        return [...newRows, ...nonKitRows];
+        const nonChilliRows = prev.filter(
+          (it) =>
+            !(
+              it.kitGroup === 'chilli' ||
+              (!it.kitGroup && it.kitTag && !it.kitTag.toLowerCase().includes('seeyakai'))
+            ),
+        );
+        return [...newRows, ...nonChilliRows];
       });
+      setDeletedEntries((prev) =>
+        prev.filter(
+          (entry) =>
+            !(
+              entry.item.kitGroup === 'chilli' ||
+              (!entry.item.kitGroup && entry.item.kitTag && !entry.item.kitTag.toLowerCase().includes('seeyakai'))
+            ),
+        ),
+      );
       setSavedBillId(null);
       if (hadPrevKit && prevKitLabel !== kit.titleEn) {
         showToast(`Switched to ${kit.titleEn} / ${kit.titleTa} (replaced ${prevKitLabel})`);
       } else {
         showToast(`Loaded ${kit.titleEn} / ${kit.titleTa} (14 items)`);
       }
+      scrollToBillSection(true);
     },
-    [activeKitTag, chilliRate, showToast],
+    [activeKitTag, chilliRate, scrollToBillSection, showToast],
+  );
+
+  // Load or replace with one of the 3 18-item Seeyakai Kits
+  // Keeps Chilli kit, standalone Mill grinding, and custom extra items intact
+  const handleAddSeeyakaiKit = useCallback(
+    (kit: SeeyakaiKit) => {
+      const newRows: BillItem[] = kit.items.map((tpl) => ({
+        id: makeId(`sk-${tpl.key}`),
+        nameEn: tpl.nameEn,
+        nameTa: tpl.nameTa,
+        qtyLabel: tpl.qtyLabel,
+        amount: tpl.price,
+        category: tpl.category,
+        kitTag: kit.titleEn,
+        kitGroup: 'seeyakai' as const,
+        baseQtyLabel: tpl.qtyLabel,
+        baseAmount: tpl.price,
+      }));
+      const hadPrev = activeSeeyakaiTag !== null;
+      const prevLabel = activeSeeyakaiTag;
+      setBillItems((prev) => {
+        const otherRows = prev.filter(
+          (it) =>
+            !(
+              it.kitGroup === 'seeyakai' ||
+              (!it.kitGroup && it.kitTag && it.kitTag.toLowerCase().includes('seeyakai'))
+            ),
+        );
+        const chilliRows = otherRows.filter(
+          (it) =>
+            it.kitGroup === 'chilli' ||
+            (!it.kitGroup && it.kitTag && !it.kitTag.toLowerCase().includes('seeyakai')),
+        );
+        const restRows = otherRows.filter(
+          (it) =>
+            !(
+              it.kitGroup === 'chilli' ||
+              (!it.kitGroup && it.kitTag && !it.kitTag.toLowerCase().includes('seeyakai'))
+            ),
+        );
+        return [...chilliRows, ...newRows, ...restRows];
+      });
+      setDeletedEntries((prev) =>
+        prev.filter(
+          (entry) =>
+            !(
+              entry.item.kitGroup === 'seeyakai' ||
+              (!entry.item.kitGroup && entry.item.kitTag && entry.item.kitTag.toLowerCase().includes('seeyakai'))
+            ),
+        ),
+      );
+      setSavedBillId(null);
+      if (hadPrev && prevLabel !== kit.titleEn) {
+        showToast(`Switched to ${kit.titleEn} / ${kit.titleTa} (replaced ${prevLabel})`);
+      } else {
+        showToast(`Loaded ${kit.titleEn} / ${kit.titleTa} (18 items)`);
+      }
+      scrollToBillSection(true);
+    },
+    [activeSeeyakaiTag, scrollToBillSection, showToast],
   );
 
   // Add Nithish Mavu Mill Grinding charge
   const handleAddGrinding = useCallback(
-    (option: MillRateOption, weightKg: number) => {
+    (option: MillRateOption, weightKg: number, subItem?: MillSubItem) => {
       const cleanWeight = Math.round(weightKg * 100) / 100;
       const amount = Math.round(cleanWeight * option.ratePerKg * 100) / 100;
+      const labelEn = subItem?.nameEn ?? option.nameEn;
+      const labelTa = subItem?.nameTa ?? option.nameTa;
       const row: BillItem = {
         id: makeId('mill'),
-        nameEn: `${option.nameEn} grinding`,
-        nameTa: `${option.nameTa} அரவை`,
+        nameEn: `${labelEn} grinding`,
+        nameTa: `${labelTa} அரவை`,
         qtyLabel: `${cleanWeight} kg`,
         amount,
         category: 'mill',
@@ -262,7 +447,27 @@ export default function App() {
       };
       setBillItems((prev) => [...prev, row]);
       setSavedBillId(null);
-      showToast(`Added ${option.nameTa} (${cleanWeight} kg) — ₹${amount}`);
+      showToast(`Added ${labelTa} (${cleanWeight} kg) — ₹${amount}`);
+    },
+    [showToast],
+  );
+
+  // Add ready Chilli Masala Powder packet (250g / 1/2 kg / 1 kg)
+  const handleAddChilliPowder = useCallback(
+    (opt: ChilliPowderOption) => {
+      const row: BillItem = {
+        id: makeId(`cp-${opt.id}`),
+        nameEn: opt.nameEn,
+        nameTa: opt.nameTa,
+        qtyLabel: opt.qtyLabel,
+        amount: opt.price,
+        category: 'store',
+        baseQtyLabel: opt.qtyLabel,
+        baseAmount: opt.price,
+      };
+      setBillItems((prev) => [...prev, row]);
+      setSavedBillId(null);
+      showToast(`Added ${opt.nameTa} (${opt.qtyLabel}) — ₹${opt.price}`);
     },
     [showToast],
   );
@@ -286,23 +491,28 @@ export default function App() {
   // Add quick extra chip
   const handleAddQuickExtra = useCallback(
     (extra: QuickExtraItem) => {
+      const resolvedAsa =
+        extra.isAsafoetida && extra.asafoetidaId
+          ? catalog.asafoetidaOptions.find((o) => o.id === extra.asafoetidaId)
+          : undefined;
+      const price = resolvedAsa ? resolvedAsa.price : extra.price;
       const row: BillItem = {
         id: makeId(extra.id),
-        nameEn: extra.nameEn,
-        nameTa: extra.nameTa,
+        nameEn: resolvedAsa ? resolvedAsa.nameEn : extra.nameEn,
+        nameTa: resolvedAsa ? resolvedAsa.nameTa : extra.nameTa,
         qtyLabel: extra.qtyLabel,
-        amount: extra.price,
+        amount: price,
         category: extra.category,
         isAsafoetida: extra.isAsafoetida,
         asafoetidaId: extra.asafoetidaId,
         baseQtyLabel: extra.qtyLabel,
-        baseAmount: extra.price,
+        baseAmount: price,
       };
       setBillItems((prev) => [...prev, row]);
       setSavedBillId(null);
-      showToast(`Added ${extra.nameTa} / ${extra.nameEn} — ₹${extra.price}`);
+      showToast(`Added ${row.nameTa} / ${row.nameEn} — ₹${price}`);
     },
-    [showToast],
+    [catalog.asafoetidaOptions, showToast],
   );
 
   // Helper: recompute a single BillItem when its quantity string changes
@@ -441,9 +651,68 @@ export default function App() {
     setSavedBillId(null);
   }, []);
 
-  const handleDeleteItem = useCallback((id: string) => {
-    setBillItems((prev) => prev.filter((it) => it.id !== id));
+  const handleDeleteItem = useCallback(
+    (id: string) => {
+      const originalIndex = billItems.findIndex((it) => it.id === id);
+      if (originalIndex === -1) return;
+      const target = billItems[originalIndex];
+      setBillItems((prev) => prev.filter((it) => it.id !== id));
+      setDeletedEntries((delPrev) =>
+        delPrev.some((d) => d.item.id === target.id)
+          ? delPrev
+          : [{ item: target, originalIndex }, ...delPrev],
+      );
+      setSavedBillId(null);
+      showToast(
+        `Moved to Deleted Items: ${target.nameTa || target.nameEn}`,
+        'info',
+        'Tap + Add below Save & New Bill to restore',
+        2600,
+      );
+    },
+    [billItems, showToast],
+  );
+
+  const handleRestoreDeletedItem = useCallback(
+    (id: string) => {
+      const entry = deletedEntries.find((d) => d.item.id === id);
+      if (!entry) return;
+      setDeletedEntries((prev) => prev.filter((d) => d.item.id !== id));
+      setBillItems((billPrev) => {
+        if (billPrev.some((b) => b.id === entry.item.id)) return billPrev;
+        const next = billPrev.slice();
+        const insertAt = Math.min(Math.max(0, entry.originalIndex), next.length);
+        next.splice(insertAt, 0, entry.item);
+        return next;
+      });
+      setSavedBillId(null);
+      showToast(`Added back at #${Math.min(entry.originalIndex, billItems.length) + 1}: ${entry.item.nameTa || entry.item.nameEn}`);
+    },
+    [billItems.length, deletedEntries, showToast],
+  );
+
+  const handleRestoreAllDeleted = useCallback(() => {
+    if (deletedEntries.length === 0) return;
+    const toRestore = deletedEntries.slice().sort((a, b) => a.originalIndex - b.originalIndex);
+    setDeletedEntries([]);
+    setBillItems((billPrev) => {
+      const existingIds = new Set(billPrev.map((b) => b.id));
+      const next = billPrev.slice();
+      for (const entry of toRestore) {
+        if (!existingIds.has(entry.item.id)) {
+          const insertAt = Math.min(Math.max(0, entry.originalIndex), next.length);
+          next.splice(insertAt, 0, entry.item);
+          existingIds.add(entry.item.id);
+        }
+      }
+      return next;
+    });
     setSavedBillId(null);
+    showToast(`Restored ${toRestore.length} item${toRestore.length === 1 ? '' : 's'} to original position`);
+  }, [deletedEntries, showToast]);
+
+  const handleClearDeleted = useCallback(() => {
+    setDeletedEntries([]);
   }, []);
 
   // Build current bill object
@@ -505,6 +774,7 @@ export default function App() {
   // Reset to a fresh empty bill with next daily token
   const startNewBill = useCallback(async () => {
     setBillItems([]);
+    setDeletedEntries([]);
     setCustomerName('');
     setCustomerPhone('');
     setPaymentMode('cash');
@@ -550,22 +820,54 @@ export default function App() {
   }, [billItems.length, savedBillId, startNewBill]);
 
   // Print 80mm thermal receipt
-  const triggerPrintWithSnapshot = useCallback((snapshot: Bill | Omit<Bill, 'id'>) => {
-    setPrintBillSnapshot(snapshot);
-    requestAnimationFrame(() => {
+  const triggerPrintWithSnapshot = useCallback(
+    (snapshot: Bill | Omit<Bill, 'id'>, onAfterPrint?: () => void) => {
+      setPrintBillSnapshot(snapshot);
       requestAnimationFrame(() => {
-        window.print();
+        requestAnimationFrame(() => {
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            window.removeEventListener('afterprint', finish);
+            onAfterPrint?.();
+          };
+          window.addEventListener('afterprint', finish, { once: true });
+          try {
+            window.print();
+          } catch (err) {
+            console.error('Print failed:', err);
+            showToast(
+              'Print is not supported in this browser',
+              'info',
+              'Bill is safely saved — open in Chrome/Edge to print',
+              4500,
+            );
+          }
+          // Fallback for browsers that return from print() without firing afterprint reliably
+          window.setTimeout(finish, 300);
+        });
       });
-    });
-  }, []);
+    },
+    [showToast],
+  );
 
   const handlePrintCurrent = useCallback(async () => {
     if (billItems.length === 0) return;
     const saved = await ensureCurrentBillSaved();
     if (!saved) return;
-    triggerPrintWithSnapshot(saved);
-    showToast(`Printing Token #${saved.tokenNumber}`);
-  }, [billItems.length, ensureCurrentBillSaved, showToast, triggerPrintWithSnapshot]);
+    const pay = PAYMENT_MODE_LABELS[saved.paymentMode];
+    const nextTok = saved.tokenNumber + 1;
+    triggerPrintWithSnapshot(saved, () => {
+      void startNewBill();
+      showToast(
+        `Printed & Saved! Token #${saved.tokenNumber} — ${formatINR(saved.grandTotal)} (${pay.en})`,
+        'success',
+        `பில் அச்சிடப்பட்டது • Ready for Token #${nextTok}`,
+        4500,
+      );
+    });
+  }, [billItems.length, ensureCurrentBillSaved, showToast, startNewBill, triggerPrintWithSnapshot]);
 
   // WhatsApp share current bill
   const handleWhatsAppCurrent = useCallback(async () => {
@@ -608,14 +910,20 @@ export default function App() {
   const handleRestore = useCallback(
     async (payload: BackupPayload, mode: 'merge' | 'replace') => {
       const { importedBills, skippedBills } = await restoreBackupPayload(payload, mode);
-      const [rate, backupAt, nextToken] = await Promise.all([
+      const [rate, backupAt, nextToken, overrides, pin, clientId] = await Promise.all([
         getChilliRate(),
         getLastBackupAt(),
         getNextTokenNumber(getLocalDateKey()),
+        getPriceOverrides(),
+        getAdminPin(),
+        getGoogleClientId(),
       ]);
       setChilliRate(rate);
       setLastBackupAt(backupAt);
       setTokenNumber(nextToken);
+      setPriceOverrides(overrides);
+      setAdminPin(pin);
+      setGoogleClientId(clientId);
       if (mode === 'merge') {
         if (importedBills === 0) {
           showToast(
@@ -672,26 +980,220 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
-        if (activeTab === 'billing' && billItems.length > 0 && !confirmAction) {
+        if (
+          activeTab === 'billing' &&
+          billItems.length > 0 &&
+          !confirmAction &&
+          !showEditPrices &&
+          !showBackupDrawer &&
+          !showRestoreFromDrawer
+        ) {
           e.preventDefault();
           requestConfirmAction('print');
         }
-      } else if (e.altKey && activeTab === 'billing' && !confirmAction) {
+      } else if (
+        e.altKey &&
+        activeTab === 'billing' &&
+        !confirmAction &&
+        !showEditPrices &&
+        !showBackupDrawer &&
+        !showRestoreFromDrawer
+      ) {
         if (e.key === '1') {
           e.preventDefault();
-          handleAddKit(MASALA_KITS[0]);
+          handleAddKit(catalog.kits[0]);
         } else if (e.key === '2') {
           e.preventDefault();
-          handleAddKit(MASALA_KITS[1]);
+          handleAddKit(catalog.kits[1]);
         } else if (e.key === '3') {
           e.preventDefault();
-          handleAddKit(MASALA_KITS[2]);
+          handleAddKit(catalog.kits[2]);
+        } else if (e.key === '4') {
+          e.preventDefault();
+          handleAddSeeyakaiKit(catalog.seeyakaiKits[0]);
+        } else if (e.key === '5') {
+          e.preventDefault();
+          handleAddSeeyakaiKit(catalog.seeyakaiKits[1]);
+        } else if (e.key === '6') {
+          e.preventDefault();
+          handleAddSeeyakaiKit(catalog.seeyakaiKits[2]);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, billItems.length, confirmAction, handleAddKit, requestConfirmAction]);
+  }, [
+    activeTab,
+    billItems.length,
+    catalog.kits,
+    catalog.seeyakaiKits,
+    confirmAction,
+    handleAddKit,
+    handleAddSeeyakaiKit,
+    requestConfirmAction,
+    showBackupDrawer,
+    showEditPrices,
+    showRestoreFromDrawer,
+  ]);
+
+  const handleSavePriceOverrides = useCallback(
+    async (overrides: PriceOverrides | null, newPin?: string) => {
+      try {
+        await savePriceOverrides(overrides);
+        setPriceOverrides(overrides);
+        if (newPin && newPin.trim().length >= 4) {
+          await saveAdminPin(newPin.trim());
+          setAdminPin(newPin.trim());
+        }
+        showToast(
+          newPin
+            ? 'Prices & Admin PIN updated! / சேமிக்கப்பட்டது'
+            : overrides
+              ? 'Default prices updated! / விலை சேமிக்கப்பட்டது'
+              : 'Prices reset to original defaults',
+          'success',
+          overrides || newPin ? 'Saved offline & included in JSON backup' : undefined,
+          4000,
+        );
+      } catch (err) {
+        console.error('Failed to save price overrides:', err);
+        showToast('Could not save prices — please try again', 'info');
+      }
+    },
+    [showToast],
+  );
+
+  const handleSaveGoogleClientId = useCallback(
+    async (clientId: string) => {
+      try {
+        await saveGoogleClientId(clientId);
+        setGoogleClientId(clientId);
+        showToast(
+          clientId ? 'Google Client ID saved!' : 'Google Client ID cleared',
+          'success',
+          clientId ? 'Tap "Upload Directly to Google Drive" to connect' : undefined,
+          3500,
+        );
+      } catch {
+        showToast('Could not save Client ID', 'info');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDirectUploadDrive = useCallback(
+    async (clientId: string) => {
+      try {
+        const payload = await exportBackupPayload();
+        const jsonText = JSON.stringify(payload, null, 2);
+        const filename = `vijay-store-backup-${getLocalDateKey()}.json`;
+        const res = await uploadBackupToGoogleDrive({
+          clientId,
+          hintEmail: SHOP_INFO.email,
+          filename,
+          jsonText,
+        });
+        setLastBackupAt(payload.exportedAt);
+        showToast(
+          res.updated
+            ? `Updated ${filename} in Google Drive!`
+            : `Uploaded ${filename} to Google Drive!`,
+          'success',
+          `Saved in ${res.folderName} (${SHOP_INFO.email})`,
+          5000,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Google Drive upload failed.';
+        showToast('Google Drive upload failed', 'info', msg, 5500);
+      }
+    },
+    [showToast],
+  );
+
+  const handleSelectCustomer = useCallback((customer: CustomerSuggestion) => {
+    setCustomerName(customer.name);
+    setCustomerPhone(customer.phone);
+    setSavedBillId(null);
+  }, []);
+
+  const handleRemoveChilliKit = useCallback(() => {
+    if (!activeKitTag) return;
+    setBillItems((prev) =>
+      prev.filter(
+        (it) =>
+          !(
+            it.kitGroup === 'chilli' ||
+            (!it.kitGroup && it.kitTag && !it.kitTag.toLowerCase().includes('seeyakai'))
+          ),
+      ),
+    );
+    setDeletedEntries((prev) =>
+      prev.filter(
+        (entry) =>
+          !(
+            entry.item.kitGroup === 'chilli' ||
+            (!entry.item.kitGroup && entry.item.kitTag && !entry.item.kitTag.toLowerCase().includes('seeyakai'))
+          ),
+      ),
+    );
+    setSavedBillId(null);
+    showToast(`Removed ${activeKitTag}`, 'info');
+  }, [activeKitTag, showToast]);
+
+  const handleRemoveSeeyakaiKit = useCallback(() => {
+    if (!activeSeeyakaiTag) return;
+    setBillItems((prev) =>
+      prev.filter(
+        (it) =>
+          !(
+            it.kitGroup === 'seeyakai' ||
+            (!it.kitGroup && it.kitTag && it.kitTag.toLowerCase().includes('seeyakai'))
+          ),
+      ),
+    );
+    setDeletedEntries((prev) =>
+      prev.filter(
+        (entry) =>
+          !(
+            entry.item.kitGroup === 'seeyakai' ||
+            (!entry.item.kitGroup && entry.item.kitTag && entry.item.kitTag.toLowerCase().includes('seeyakai'))
+          ),
+      ),
+    );
+    setSavedBillId(null);
+    showToast(`Removed ${activeSeeyakaiTag}`, 'info');
+  }, [activeSeeyakaiTag, showToast]);
+
+  const handleOpenEditPrices = useCallback(() => setShowEditPrices(true), []);
+  const handleOpenBackupDrawer = useCallback(() => setShowBackupDrawer(true), []);
+
+  const handleShareBackup = useCallback(async () => {
+    try {
+      const payload = await exportBackupPayload();
+      const jsonText = JSON.stringify(payload, null, 2);
+      const filename = `vijay-store-backup-${getLocalDateKey()}.json`;
+      const result = await shareBackupFile(jsonText, filename);
+      setLastBackupAt(payload.exportedAt);
+      if (result === 'shared') {
+        showToast(
+          'Backup shared! / பேக்கப் பகிரப்பட்டது',
+          'success',
+          `Sent ${filename} — save in Google Drive (${SHOP_INFO.email})`,
+          4500,
+        );
+      } else if (result === 'unsupported') {
+        triggerDownload(new Blob([jsonText], { type: 'application/json' }), filename);
+        showToast(
+          `Downloaded ${filename}`,
+          'info',
+          `Your browser doesn't support direct file share — upload it to Drive (${SHOP_INFO.email})`,
+          5000,
+        );
+      }
+    } catch {
+      showToast('Could not prepare backup file — please try again', 'info');
+    }
+  }, [showToast]);
 
   // Reports callbacks
   const handleUpdateBillPaymentMode = useCallback(
@@ -784,31 +1286,52 @@ export default function App() {
           activeTab={activeTab}
           onTabChange={setActiveTab}
           chilliRate={chilliRate}
+          chilliRateOptions={catalog.chilliRateOptions}
           onChilliRateChange={handleChilliRateChange}
-          onBackup={handleTriggerBackup}
+          onOpenBackupDrawer={handleOpenBackupDrawer}
+          backupDueToday={backupDueToday}
           todayTotal={todaySummary.total}
           todayBillsCount={todaySummary.count}
         />
 
-        <main className="flex-1">
+        <main className={`flex-1 safe-mobile-pad ${activeTab === 'billing' && billItems.length > 0 ? 'pb-20 lg:pb-0' : ''}`}>
           {activeTab === 'billing' ? (
-            <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-4 px-3 py-4 sm:px-5 lg:grid-cols-12">
+            <div className="mx-auto grid max-w-[1440px] 2xl:max-w-[1840px] grid-cols-1 gap-4 px-3 py-3 sm:px-5 sm:py-4 2xl:gap-6 2xl:px-8 lg:grid-cols-12">
               {/* Left Panel: Fast Counter Entry */}
               <div className="space-y-4 lg:col-span-6 xl:col-span-6">
                 <KitButtons
+                  kits={catalog.kits}
                   chilliRate={chilliRate}
                   activeKitTag={activeKitTag}
                   onAddKit={handleAddKit}
+                  onRemoveKit={handleRemoveChilliKit}
+                  onEditPrices={handleOpenEditPrices}
                 />
-                <MillCalculator onAddGrinding={handleAddGrinding} />
+                <MillCalculator
+                  millRates={catalog.millRates}
+                  onAddGrinding={handleAddGrinding}
+                />
+                <SeeyakaiKitButtons
+                  kits={catalog.seeyakaiKits}
+                  activeKitTag={activeSeeyakaiTag}
+                  onAddKit={handleAddSeeyakaiKit}
+                  onRemoveKit={handleRemoveSeeyakaiKit}
+                  onEditPrices={handleOpenEditPrices}
+                />
                 <QuickAddItem
+                  chilliPowderOptions={catalog.chilliPowderOptions}
+                  onAddChilliPowder={handleAddChilliPowder}
                   onAddCustom={handleAddCustom}
                   onAddQuickExtra={handleAddQuickExtra}
                 />
               </div>
 
               {/* Right Panel: Active Bill & Print/WhatsApp */}
-              <div className="lg:col-span-6 xl:col-span-6">
+              <div
+                ref={billSectionRef}
+                id="current-bill-section"
+                className="scroll-mt-[126px] lg:col-span-6 lg:scroll-mt-[88px] xl:col-span-6"
+              >
                 <div className="lg:sticky lg:top-[84px]">
                   <BillTable
                     items={billItems}
@@ -817,6 +1340,8 @@ export default function App() {
                     millTotal={totals.millTotal}
                     grandTotal={totals.grandTotal}
                     chilliRate={chilliRate}
+                    chilliRateOptions={catalog.chilliRateOptions}
+                    asafoetidaOptions={catalog.asafoetidaOptions}
                     onUpdateQty={handleUpdateQty}
                     onStepQty={handleStepQty}
                     onUpdateAmount={handleUpdateAmount}
@@ -831,13 +1356,21 @@ export default function App() {
                     paymentMode={paymentMode}
                     customerName={customerName}
                     customerPhone={customerPhone}
+                    customers={customers}
                     onPaymentModeChange={handlePaymentModeChange}
                     onCustomerNameChange={handleCustomerNameChange}
                     onCustomerPhoneChange={handleCustomerPhoneChange}
+                    onSelectCustomer={handleSelectCustomer}
                     onSaveAndNew={handleRequestSave}
                     onPrint={handleRequestPrint}
                     onWhatsApp={handleRequestWhatsApp}
                     onClear={handleClear}
+                  />
+                  <DeletedItemsTray
+                    items={deletedItems}
+                    onRestoreItem={handleRestoreDeletedItem}
+                    onRestoreAll={handleRestoreAllDeleted}
+                    onClearList={handleClearDeleted}
                   />
                 </div>
               </div>
@@ -852,8 +1385,10 @@ export default function App() {
             >
               <ReportsView
                 todayBills={todayBills}
+                adminPin={adminPin}
                 lastBackupAt={lastBackupAt}
                 onBackup={handleTriggerBackup}
+                onOpenBackupDrawer={handleOpenBackupDrawer}
                 onRestore={handleRestore}
                 onPrintBill={triggerPrintWithSnapshot}
                 onWhatsAppBill={handleWhatsAppSavedBill}
@@ -866,20 +1401,28 @@ export default function App() {
         </main>
 
         {/* Minimal Offline Footer */}
-        <footer className="border-t border-[#E7E2D9] bg-white/70 px-4 py-2 text-center text-[11px] text-slate-500">
-          Offline-first POS • Data stored locally in your browser (IndexedDB) • Shortcuts:{' '}
-          <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
-            Alt+1/2/3
-          </kbd>{' '}
-          Kits •{' '}
-          <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
-            Enter
-          </kbd>{' '}
-          Add •{' '}
-          <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
-            Ctrl+P
-          </kbd>{' '}
-          Print 80mm
+        <footer className="border-t border-[#E7E2D9] bg-white/70 px-3 py-2 text-center text-[11px] text-slate-500">
+          Offline-first POS • {SHOP_INFO.email} •{' '}
+          <span className="hidden sm:inline">
+            Shortcuts:{' '}
+            <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
+              Alt+1/2/3
+            </kbd>{' '}
+            Chilli Kits •{' '}
+            <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
+              Alt+4/5/6
+            </kbd>{' '}
+            Seeyakai Kits •{' '}
+            <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
+              Enter
+            </kbd>{' '}
+            Add •{' '}
+            <kbd className="rounded bg-[#FAF8F5] px-1 py-0.5 font-mono text-[10px] ring-1 ring-[#E7E2D9]">
+              Ctrl+P
+            </kbd>{' '}
+            Print 80mm
+          </span>
+          <span className="sm:hidden">Mobile • Tablet • TV Ready</span>
         </footer>
       </div>
 
@@ -890,6 +1433,47 @@ export default function App() {
           (billItems.length > 0 ? buildCurrentBill() : null)
         }
       />
+
+      {/* Lazy-Loaded Password-Protected Edit Default Prices Modal */}
+      {showEditPrices && (
+        <Suspense fallback={null}>
+          <EditPricesModal
+            adminPin={adminPin}
+            currentOverrides={priceOverrides}
+            onClose={() => setShowEditPrices(false)}
+            onSave={handleSavePriceOverrides}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Mail & Google Drive Backup Drawer */}
+      {showBackupDrawer && (
+        <Suspense fallback={null}>
+          <MailDriveDrawer
+            lastBackupAt={lastBackupAt}
+            googleClientId={googleClientId}
+            todayBills={todayBills}
+            onClose={() => setShowBackupDrawer(false)}
+            onDownloadBackup={handleBackup}
+            onShareBackup={handleShareBackup}
+            onDirectUploadDrive={handleDirectUploadDrive}
+            onSaveGoogleClientId={handleSaveGoogleClientId}
+            onOpenRestore={() => setShowRestoreFromDrawer(true)}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Restore Modal (when opened from Mail/Drive Drawer) */}
+      {showRestoreFromDrawer && (
+        <Suspense fallback={null}>
+          <RestoreModal
+            adminPin={adminPin}
+            onClose={() => setShowRestoreFromDrawer(false)}
+            onConfirmRestore={handleRestore}
+          />
+        </Suspense>
+      )}
 
       {/* Confirmation Modal for Print / WhatsApp / Save & New Bill */}
       {confirmAction && (
@@ -909,12 +1493,36 @@ export default function App() {
         />
       )}
 
+      {/* Floating Mobile/Tablet Quick Jump Bar to Current Bill */}
+      {activeTab === 'billing' && billItems.length > 0 && !showBackupDrawer && !showEditPrices && !confirmAction && !showRestoreFromDrawer && (
+        <div className="no-print fixed inset-x-0 bottom-0 z-20 border-t border-[#E7E2D9] bg-white/95 px-3 py-2.5 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] backdrop-blur-sm lg:hidden">
+          <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
+            <div className="min-w-0 leading-tight">
+              <div className="text-[11px] font-bold text-slate-500">
+                Token #{tokenNumber} • {billItems.length} {billItems.length === 1 ? 'item' : 'items'}
+              </div>
+              <div className="text-lg font-black text-[#15803D]">
+                {formatINR(totals.grandTotal)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => scrollToBillSection(false)}
+              className="flex items-center gap-1.5 rounded-xl bg-[#8B1E1E] px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-[#6D1515] min-h-[44px] cursor-pointer"
+            >
+              <span>View Bill / பில்</span>
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Prominent Toast Notification */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className={`no-print toast-enter fixed left-1/2 top-20 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-2xl border-2 px-4 py-3 text-white shadow-2xl ${
+          className={`no-print toast-enter fixed left-1/2 top-20 z-[70] flex w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 items-center gap-3 rounded-2xl border-2 px-4 py-3 text-white shadow-2xl ${
             toast.tone === 'success'
               ? 'border-[#86EFAC] bg-[#15803D]'
               : 'border-[#FCD34D] bg-[#1E293B]'

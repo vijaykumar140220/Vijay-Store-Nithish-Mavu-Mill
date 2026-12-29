@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Trash2, X } from 'lucide-react';
-import { ADMIN_DELETE_PASSWORD } from '../data/catalog';
 import type { Bill } from '../db/database';
 import { formatDisplayDate, formatDisplayTime, formatINR } from '../utils/format';
 
 interface DeletePasswordModalProps {
   bill: Bill;
+  adminPin: string;
   onCancel: () => void;
   onConfirmDelete: (billId: number) => Promise<void>;
 }
 
 export function DeletePasswordModal({
   bill,
+  adminPin,
   onCancel,
   onConfirmDelete,
 }: DeletePasswordModalProps) {
@@ -36,7 +37,7 @@ export function DeletePasswordModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (bill.id === undefined) return;
-    if (password.trim() !== ADMIN_DELETE_PASSWORD) {
+    if (password.trim() !== adminPin) {
       setError('Incorrect password! Bill was not deleted. / தவறான கடவுச்சொல்!');
       inputRef.current?.select();
       return;

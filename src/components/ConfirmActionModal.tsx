@@ -58,7 +58,7 @@ export function ConfirmActionModal({
           Icon: Printer,
           titleEn: 'Print 80mm Bill?',
           titleTa: '80mm பில் அச்சிடவா?',
-          desc: 'This bill will be saved (if not saved yet) and sent to the 80mm thermal printer.',
+          desc: 'This bill will be saved, sent to the 80mm thermal printer, and cleared for the next customer.',
           confirmEn: 'Yes, Print',
           confirmTa: 'ஆம், அச்சிடு',
         }

@@ -1,14 +1,17 @@
 import { memo, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertCircle,
   Banknote,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Cog,
   Download,
   FileSpreadsheet,
   HardDriveDownload,
+  MessageCircle,
   ReceiptIndianRupee,
   Search,
   Smartphone,
@@ -18,7 +21,7 @@ import {
   Upload,
   WalletCards,
 } from 'lucide-react';
-import { PAYMENT_MODE_LABELS, type PaymentMode } from '../data/catalog';
+import { PAYMENT_MODE_LABELS, SHOP_INFO, type PaymentMode } from '../data/catalog';
 import { db, type BackupPayload, type Bill } from '../db/database';
 import {
   downloadDailyCsv,
@@ -37,8 +40,10 @@ import { RestoreModal } from './RestoreModal';
 
 interface ReportsViewProps {
   todayBills: Bill[];
+  adminPin: string;
   lastBackupAt: string | null;
   onBackup: () => void;
+  onOpenBackupDrawer: () => void;
   onRestore: (payload: BackupPayload, mode: 'merge' | 'replace') => Promise<void>;
   onPrintBill: (bill: Bill) => void;
   onWhatsAppBill: (bill: Bill) => void;
@@ -47,12 +52,14 @@ interface ReportsViewProps {
   onDeleteBill: (billId: number) => Promise<void>;
 }
 
-type ReportSubTab = 'daily' | 'monthly';
+type ReportSubTab = 'daily' | 'monthly' | 'credit';
 
 export const ReportsView = memo(function ReportsView({
   todayBills,
+  adminPin,
   lastBackupAt,
   onBackup,
+  onOpenBackupDrawer,
   onRestore,
   onPrintBill,
   onWhatsAppBill,
@@ -65,9 +72,13 @@ export const ReportsView = memo(function ReportsView({
   const [selectedMonth, setSelectedMonth] = useState(getLocalMonthKey());
   const [subTab, setSubTab] = useState<ReportSubTab>('daily');
   const [searchQuery, setSearchQuery] = useState('');
+  const [creditCustomerFilter, setCreditCustomerFilter] = useState<string | null>(null);
   const [activeBillId, setActiveBillId] = useState<number | null>(null);
   const [billPendingDelete, setBillPendingDelete] = useState<Bill | null>(null);
   const [showRestoreModal, setShowRestoreModal] = useState(false);
+
+  const backupDueToday =
+    !lastBackupAt || getLocalDateKey(new Date(lastBackupAt)) !== todayKey;
 
   const dailyBills = useLiveQuery(
     () =>
@@ -84,15 +95,56 @@ export const ReportsView = memo(function ReportsView({
     [] as Bill[],
   );
 
+  const pendingCreditBills = useLiveQuery(
+    () => db.bills.where('paymentMode').equals('credit').toArray(),
+    [],
+    [] as Bill[],
+  );
+
+  const pendingCreditSummary = useMemo(() => {
+    const sorted = pendingCreditBills
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const totalPending = sorted.reduce((acc, b) => acc + b.grandTotal, 0);
+    const byCustomer = new Map<
+      string,
+      { key: string; label: string; phone?: string; count: number; total: number }
+    >();
+    for (const b of sorted) {
+      const name = b.customerName?.trim();
+      const phone = b.customerPhone?.trim();
+      const key = phone || name || 'Walk-in (No name)';
+      const label = name && phone ? `${name} (${phone})` : name || phone || 'Walk-in (No name)';
+      const existing = byCustomer.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.total += b.grandTotal;
+      } else {
+        byCustomer.set(key, { key, label, phone, count: 1, total: b.grandTotal });
+      }
+    }
+    const customers = Array.from(byCustomer.values()).sort((a, b) => b.total - a.total);
+    return { sorted, totalPending, customers };
+  }, [pendingCreditBills]);
+
+  const filteredCreditBills = useMemo(() => {
+    if (!creditCustomerFilter) return pendingCreditSummary.sorted;
+    return pendingCreditSummary.sorted.filter((b) => {
+      const key = b.customerPhone?.trim() || b.customerName?.trim() || 'Walk-in (No name)';
+      return key === creditCustomerFilter;
+    });
+  }, [pendingCreditSummary.sorted, creditCustomerFilter]);
+
   const activeBill = useMemo(() => {
     if (activeBillId === null) return null;
     return (
       dailyBills.find((b) => b.id === activeBillId) ??
       monthlyBills.find((b) => b.id === activeBillId) ??
+      pendingCreditBills.find((b) => b.id === activeBillId) ??
       todayBills.find((b) => b.id === activeBillId) ??
       null
     );
-  }, [activeBillId, dailyBills, monthlyBills, todayBills]);
+  }, [activeBillId, dailyBills, monthlyBills, pendingCreditBills, todayBills]);
 
   const summarize = (bills: Bill[]) => {
     let total = 0;
@@ -187,7 +239,7 @@ export const ReportsView = memo(function ReportsView({
   const todayMillPct = todayStats.total > 0 ? 100 - todayStorePct : 0;
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 px-3 py-4 sm:px-5 sm:py-5">
+    <div className="mx-auto max-w-[1440px] 2xl:max-w-[1840px] space-y-4 sm:space-y-5 px-3 py-4 sm:px-5 sm:py-5 2xl:px-8">
       {/* Page Title & Backup Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -202,16 +254,16 @@ export const ReportsView = memo(function ReportsView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onBackup}
-            className="flex items-center gap-1.5 rounded-xl bg-[#8B1E1E] px-3.5 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-[#6D1515] cursor-pointer sm:text-sm"
+            onClick={onOpenBackupDrawer}
+            className="flex items-center gap-1.5 rounded-xl bg-[#8B1E1E] px-3.5 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-[#6D1515] min-h-[40px] cursor-pointer sm:text-sm"
           >
             <HardDriveDownload className="h-4 w-4 text-[#FDE68A]" />
-            <span>Backup Data (JSON)</span>
+            <span>Mail / Drive Backup</span>
           </button>
           <button
             type="button"
             onClick={() => setShowRestoreModal(true)}
-            className="flex items-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3.5 py-2 text-xs font-bold text-[#1E293B] shadow-xs transition hover:bg-[#FAF8F5] cursor-pointer sm:text-sm"
+            className="flex items-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3.5 py-2 text-xs font-bold text-[#1E293B] shadow-xs transition hover:bg-[#FAF8F5] min-h-[40px] cursor-pointer sm:text-sm"
           >
             <Upload className="h-4 w-4 text-[#8B1E1E]" />
             <span>Restore</span>
@@ -219,15 +271,47 @@ export const ReportsView = memo(function ReportsView({
         </div>
       </div>
 
-      {/* Backup Info Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E2D9] bg-white px-4 py-2 text-xs text-slate-600">
-        <span>
-          💡 <strong>Google Drive Sync Tip:</strong> Click <em>Backup Data (JSON)</em> and save it to your local Google Drive synced folder for automatic cloud backup.
+      {/* Backup Status / Reminder Strip */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+          backupDueToday
+            ? 'border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]'
+            : 'border-[#86EFAC] bg-[#F0FDF4] text-[#166534]'
+        }`}
+      >
+        <span className="flex items-center gap-2 font-semibold">
+          {backupDueToday ? (
+            <>
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#D97706]" />
+              <span>
+                <strong>Daily Backup Reminder:</strong> No JSON backup saved today for{' '}
+                <em>{SHOP_INFO.email}</em>. Save it to your Google Drive folder.
+              </span>
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" />
+              <span>
+                <strong>Backed up today!</strong> Save a fresh copy after closing time if you bill more items.
+              </span>
+            </>
+          )}
         </span>
-        <span className="font-semibold text-slate-500">
-          {lastBackupAt
-            ? `Last backup: ${new Date(lastBackupAt).toLocaleString('en-IN')}`
-            : 'No backup downloaded yet'}
+        <span className="flex items-center gap-2 font-bold">
+          <span>
+            {lastBackupAt
+              ? `Last backup: ${new Date(lastBackupAt).toLocaleString('en-IN')}`
+              : 'No backup downloaded yet'}
+          </span>
+          {backupDueToday && (
+            <button
+              type="button"
+              onClick={onBackup}
+              className="rounded-lg bg-[#D97706] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#B45309] cursor-pointer"
+            >
+              Backup Now
+            </button>
+          )}
         </span>
       </div>
 
@@ -333,9 +417,9 @@ export const ReportsView = memo(function ReportsView({
         </div>
       </section>
 
-      {/* Sub-navigation: Daily Breakdown vs Monthly Summary */}
+      {/* Sub-navigation: Daily Breakdown / Monthly Summary / Pending Credit */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E2D9] pb-2">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setSubTab('daily')}
@@ -356,6 +440,28 @@ export const ReportsView = memo(function ReportsView({
           >
             Monthly Summary / மாதாந்திரம்
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('credit')}
+            className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-extrabold transition cursor-pointer ${subTab === 'credit'
+                ? 'bg-[#D97706] text-white shadow-sm'
+                : 'bg-white text-[#92400E] ring-1 ring-[#FCD34D] hover:bg-[#FFFBEB]'
+              }`}
+          >
+            <WalletCards className="h-4 w-4" />
+            <span>Pending Credit / பாக்கி</span>
+            {pendingCreditSummary.sorted.length > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-black leading-none ${
+                  subTab === 'credit'
+                    ? 'bg-white text-[#B45309]'
+                    : 'bg-[#D97706] text-white'
+                }`}
+              >
+                {pendingCreditSummary.sorted.length}
+              </span>
+            )}
+          </button>
         </div>
 
         {subTab === 'daily' ? (
@@ -367,7 +473,7 @@ export const ReportsView = memo(function ReportsView({
             <FileSpreadsheet className="h-4 w-4" />
             <span>Export Daily Excel/CSV</span>
           </button>
-        ) : (
+        ) : subTab === 'monthly' ? (
           <button
             type="button"
             onClick={() => downloadMonthlyCsv(selectedMonth, monthlyBills)}
@@ -376,7 +482,7 @@ export const ReportsView = memo(function ReportsView({
             <FileSpreadsheet className="h-4 w-4" />
             <span>Export Monthly Excel/CSV</span>
           </button>
-        )}
+        ) : null}
       </div>
 
       {/* DAILY BREAKDOWN VIEW */}
@@ -740,6 +846,180 @@ export const ReportsView = memo(function ReportsView({
         </div>
       )}
 
+      {/* PENDING CREDIT (பற்று / பாக்கி) VIEW */}
+      {subTab === 'credit' && (
+        <div className="space-y-4">
+          {/* Summary Banner + Customer Chips */}
+          <section className="rounded-2xl border-2 border-[#D97706]/30 bg-[#FFFBEB] p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wide text-[#92400E]">
+                  Total Pending Credit / மொத்த பற்று பாக்கி
+                </div>
+                <div className="mt-1 text-3xl font-black text-[#B45309]">
+                  {formatINR(pendingCreditSummary.totalPending)}
+                </div>
+                <div className="text-xs font-semibold text-[#92400E]/80">
+                  {pendingCreditSummary.sorted.length} unpaid{' '}
+                  {pendingCreditSummary.sorted.length === 1 ? 'bill' : 'bills'} across{' '}
+                  {pendingCreditSummary.customers.length}{' '}
+                  {pendingCreditSummary.customers.length === 1 ? 'customer' : 'customers'}
+                </div>
+              </div>
+
+              {creditCustomerFilter && (
+                <button
+                  type="button"
+                  onClick={() => setCreditCustomerFilter(null)}
+                  className="rounded-xl border border-[#D97706]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#92400E] hover:bg-amber-100 cursor-pointer"
+                >
+                  Show All Customers
+                </button>
+              )}
+            </div>
+
+            {pendingCreditSummary.customers.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {pendingCreditSummary.customers.map((c) => {
+                  const active = creditCustomerFilter === c.key;
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() => setCreditCustomerFilter(active ? null : c.key)}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        active
+                          ? 'border-[#B45309] bg-[#B45309] text-white shadow-xs'
+                          : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
+                      }`}
+                    >
+                      <span>{c.label}</span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                          active ? 'bg-white/20 text-white' : 'bg-[#FFFBEB] text-[#B45309]'
+                        }`}
+                      >
+                        {formatINR(c.total)} ({c.count})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Pending Credit Bills Table */}
+          <section className="overflow-hidden rounded-2xl border border-[#E7E2D9] bg-white shadow-sm">
+            <div className="border-b border-[#E7E2D9] bg-[#FAF8F5] px-4 py-3 text-sm font-extrabold text-[#1E293B]">
+              Unpaid Credit Bills / நிலுவை பற்று பில்கள்
+            </div>
+
+            {filteredCreditBills.length === 0 ? (
+              <div className="px-6 py-12 text-center text-sm font-semibold text-[#15803D]">
+                ✓ No pending credit bills! / எந்த பற்று பாக்கியும் இல்லை!
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] border-collapse text-left text-sm">
+                  <thead className="bg-[#FAF8F5] text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5">Date & Token</th>
+                      <th className="px-3 py-2.5">Customer / Summary</th>
+                      <th className="px-3 py-2.5 text-right">Amount (₹)</th>
+                      <th className="px-4 py-2.5 text-center">Mark Paid / Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1ECE3]">
+                    {filteredCreditBills.map((bill) => (
+                      <tr
+                        key={bill.id}
+                        onClick={() => bill.id !== undefined && setActiveBillId(bill.id)}
+                        className="cursor-pointer transition hover:bg-[#FFFBEB]/50"
+                      >
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="inline-flex rounded-lg bg-[#FFFBEB] px-2 py-0.5 text-xs font-black text-[#B45309] ring-1 ring-[#FCD34D]">
+                              #{bill.tokenNumber}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-600">
+                              {formatDisplayDate(bill.dateKey)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {formatDisplayTime(bill.createdAt)}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-[#1E293B]">
+                            {bill.customerName || bill.customerPhone || 'Walk-in (No name)'}
+                            {bill.customerName && bill.customerPhone && (
+                              <span className="ml-1.5 text-xs font-semibold text-slate-500">
+                                ({bill.customerPhone})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {bill.kitSummary || `${bill.items.length} items`}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-black text-[#B45309]">
+                          {formatINR(bill.grandTotal)}
+                        </td>
+                        <td
+                          className="px-4 py-2.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-center gap-1.5">
+                            {bill.id !== undefined && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void onUpdatePaymentMode(bill.id!, 'cash')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#166534] cursor-pointer"
+                                  title="Mark paid as Cash"
+                                >
+                                  <Banknote className="h-3.5 w-3.5" />
+                                  Cash
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onUpdatePaymentMode(bill.id!, 'upi')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-sky-700 cursor-pointer"
+                                  title="Mark paid as UPI / GPay"
+                                >
+                                  <Smartphone className="h-3.5 w-3.5" />
+                                  UPI
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onWhatsAppBill(bill)}
+                              title="Send bill reminder on WhatsApp"
+                              className="inline-flex items-center justify-center rounded-lg border border-[#15803D]/30 bg-[#F0FDF4] p-1.5 text-[#15803D] hover:bg-[#15803D] hover:text-white cursor-pointer"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBillPendingDelete(bill)}
+                              title={`Delete Token #${bill.tokenNumber} (password required)`}
+                              className="inline-flex items-center justify-center rounded-lg p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
       {/* Bill Detail Modal */}
       {activeBill && (
         <BillDetailModal
@@ -764,6 +1044,7 @@ export const ReportsView = memo(function ReportsView({
       {billPendingDelete && (
         <DeletePasswordModal
           bill={billPendingDelete}
+          adminPin={adminPin}
           onCancel={() => setBillPendingDelete(null)}
           onConfirmDelete={async (id) => {
             await onDeleteBill(id);
@@ -776,6 +1057,7 @@ export const ReportsView = memo(function ReportsView({
       {/* Restore Modal */}
       {showRestoreModal && (
         <RestoreModal
+          adminPin={adminPin}
           onClose={() => setShowRestoreModal(false)}
           onConfirmRestore={onRestore}
         />

@@ -1,33 +1,56 @@
 import { memo, useEffect, useState } from 'react';
 import { Cog, Plus, X } from 'lucide-react';
-import { MILL_RATES, MILL_WEIGHT_PRESETS, type MillRateOption } from '../data/catalog';
+import {
+  MILL_RATES,
+  MILL_WEIGHT_PRESETS,
+  type MillRateOption,
+  type MillSubItem,
+} from '../data/catalog';
 import { formatINR } from '../utils/format';
 
 interface MillCalculatorProps {
-  onAddGrinding: (option: MillRateOption, weightKg: number) => void;
+  millRates: MillRateOption[];
+  onAddGrinding: (option: MillRateOption, weightKg: number, subItem?: MillSubItem) => void;
 }
 
 interface PendingGrinding {
   option: MillRateOption;
+  subItem?: MillSubItem;
   weightKg: number;
   amount: number;
 }
 
-export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: MillCalculatorProps) {
+export const MillCalculator = memo(function MillCalculator({
+  millRates,
+  onAddGrinding,
+}: MillCalculatorProps) {
   const [selectedId, setSelectedId] = useState<MillRateOption['id']>('mavu');
+  const [selectedSubId, setSelectedSubId] = useState<string>('arisi');
   const [weightInput, setWeightInput] = useState<string>('1');
   const [pending, setPending] = useState<PendingGrinding | null>(null);
 
-  const selected = MILL_RATES.find((r) => r.id === selectedId) ?? MILL_RATES[0];
+  const selected = millRates.find((r) => r.id === selectedId) ?? millRates[0] ?? MILL_RATES[0];
+  const subItems = selected.subItems ?? [];
+  const activeSub =
+    subItems.find((s) => s.id === selectedSubId) ?? subItems[0] ?? undefined;
+
   const parsedWeight = Number(weightInput);
   const validWeight = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
   const calculatedAmount = Math.round(validWeight * selected.ratePerKg * 100) / 100;
+
+  const handleSelectOption = (option: MillRateOption) => {
+    setSelectedId(option.id);
+    if (option.subItems && option.subItems.length > 0) {
+      setSelectedSubId(option.subItems[0].id);
+    }
+  };
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (validWeight <= 0) return;
     setPending({
       option: selected,
+      subItem: activeSub,
       weightKg: Math.round(validWeight * 100) / 100,
       amount: calculatedAmount,
     });
@@ -35,7 +58,7 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
 
   const handleConfirmAdd = () => {
     if (!pending) return;
-    onAddGrinding(pending.option, pending.weightKg);
+    onAddGrinding(pending.option, pending.weightKg, pending.subItem);
     setPending(null);
     setWeightInput('1');
   };
@@ -48,7 +71,7 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
         setPending(null);
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        onAddGrinding(pending.option, pending.weightKg);
+        onAddGrinding(pending.option, pending.weightKg, pending.subItem);
         setPending(null);
         setWeightInput('1');
       }
@@ -56,6 +79,9 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pending, onAddGrinding]);
+
+  const pendingNameTa = pending ? (pending.subItem?.nameTa ?? pending.option.nameTa) : '';
+  const pendingNameEn = pending ? (pending.subItem?.nameEn ?? pending.option.nameEn) : '';
 
   return (
     <section className="rounded-2xl border-2 border-[#D97706]/35 bg-[#FFFBEB] p-4 shadow-sm">
@@ -75,35 +101,32 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
         </div>
       </div>
 
-      {/* 3 Fixed Rate Buttons */}
-      <div className="grid grid-cols-3 gap-2">
-        {MILL_RATES.map((option) => {
+      {/* 4 Fixed Rate Buttons (2×2 on mobile, 4-col on tablet/desktop/TV) */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {millRates.map((option) => {
           const isActive = option.id === selectedId;
           return (
             <button
               key={option.id}
               type="button"
-              onClick={() => setSelectedId(option.id)}
-              className={`flex flex-col items-start rounded-xl border-2 px-3 py-2.5 text-left transition cursor-pointer ${
-                isActive
+              onClick={() => handleSelectOption(option)}
+              className={`flex flex-col items-start rounded-xl border-2 px-2.5 py-2.5 text-left transition min-h-[44px] cursor-pointer ${isActive
                   ? 'border-[#D97706] bg-[#D97706] text-white shadow-sm'
                   : 'border-[#FDE68A] bg-white text-[#1E293B] hover:border-[#D97706]/60'
-              }`}
+                }`}
             >
-              <span className="text-xs font-extrabold leading-tight sm:text-sm">
-                {option.nameTa}
+              <span className="text-xs font-extrabold leading-tight">
+                {option.id === 'mavu' ? 'மாவு' : option.nameTa}
               </span>
               <span
-                className={`text-[11px] font-semibold leading-tight ${
-                  isActive ? 'text-amber-100' : 'text-slate-500'
-                }`}
+                className={`text-[10px] font-semibold leading-tight mt-0.5 ${isActive ? 'text-amber-100' : 'text-slate-500'
+                  }`}
               >
                 {option.nameEn}
               </span>
               <span
-                className={`mt-1.5 rounded-md px-1.5 py-0.5 text-xs font-black ${
-                  isActive ? 'bg-white/20 text-white' : 'bg-[#FFFBEB] text-[#B45309]'
-                }`}
+                className={`mt-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-black ${isActive ? 'bg-white/20 text-white' : 'bg-[#FFFBEB] text-[#B45309]'
+                  }`}
               >
                 ₹{option.ratePerKg} / kg
               </span>
@@ -111,6 +134,39 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
           );
         })}
       </div>
+
+      {/* Mavu Sub-Item Selector (shown for ₹20 and ₹25 flour categories) */}
+      {subItems.length > 0 && (
+        <div className="mt-3 rounded-xl border border-[#FCD34D] bg-white/80 p-2.5">
+          <div className="mb-1.5 text-[11px] font-extrabold text-[#92400E]">
+            Select Flour Type / மாவு வகை (₹{selected.ratePerKg}/kg):
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {subItems.map((sub) => {
+              const active = activeSub?.id === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setSelectedSubId(sub.id)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition min-h-[36px] cursor-pointer ${active
+                      ? 'border-[#92400E] bg-[#92400E] text-white shadow-xs'
+                      : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
+                    }`}
+                >
+                  {sub.nameTa}
+                  <span
+                    className={`ml-1 text-[10px] font-semibold ${active ? 'text-amber-100' : 'text-slate-500'
+                      }`}
+                  >
+                    / {sub.nameEn}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Quick Weight Chips + Form */}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -122,11 +178,10 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
               key={kg}
               type="button"
               onClick={() => setWeightInput(String(kg))}
-              className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                isMatch
+              className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${isMatch
                   ? 'border-[#B45309] bg-[#B45309] text-white'
                   : 'border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
-              }`}
+                }`}
             >
               {kg} kg
             </button>
@@ -167,7 +222,7 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
         <button
           type="submit"
           disabled={validWeight <= 0}
-          className="flex items-center justify-center gap-1.5 rounded-xl bg-[#D97706] px-4 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#B45309] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+          className="flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl bg-[#D97706] px-4 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#B45309] min-h-[48px] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           <Plus className="h-4 w-4 stroke-[3]" />
           <span>Add / சேர்</span>
@@ -215,9 +270,9 @@ export const MillCalculator = memo(function MillCalculator({ onAddGrinding }: Mi
               <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3.5 text-sm">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="font-extrabold text-[#92400E]">{pending.option.nameTa}</div>
+                    <div className="font-extrabold text-[#92400E]">{pendingNameTa}</div>
                     <div className="text-xs font-semibold text-[#B45309]/85">
-                      {pending.option.nameEn}
+                      {pendingNameEn}
                     </div>
                   </div>
                   <span className="rounded-lg bg-white px-2 py-1 text-xs font-extrabold text-[#B45309] ring-1 ring-[#FCD34D]">

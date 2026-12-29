@@ -1,6 +1,6 @@
 import { memo } from 'react';
-import { BarChart3, Download, Flame, ReceiptIndianRupee, Store } from 'lucide-react';
-import { CHILLI_RATE_OPTIONS, SHOP_INFO } from '../data/catalog';
+import { BarChart3, Cloud, Flame, ReceiptIndianRupee, Store } from 'lucide-react';
+import { SHOP_INFO } from '../data/catalog';
 
 export type ActiveTab = 'billing' | 'reports';
 
@@ -8,8 +8,10 @@ interface HeaderProps {
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   chilliRate: number;
+  chilliRateOptions: number[];
   onChilliRateChange: (rate: number) => void;
-  onBackup: () => void;
+  onOpenBackupDrawer: () => void;
+  backupDueToday: boolean;
   todayTotal: number;
   todayBillsCount: number;
 }
@@ -18,48 +20,72 @@ export const Header = memo(function Header({
   activeTab,
   onTabChange,
   chilliRate,
+  chilliRateOptions,
   onChilliRateChange,
-  onBackup,
+  onOpenBackupDrawer,
+  backupDueToday,
   todayTotal,
   todayBillsCount,
 }: HeaderProps) {
-  const isPresetRate = (CHILLI_RATE_OPTIONS as readonly number[]).includes(chilliRate);
+  const isPresetRate = chilliRateOptions.includes(chilliRate);
 
   return (
     <header className="no-print sticky top-0 z-30 bg-[#8B1E1E] text-white shadow-md">
-      <div className="mx-auto max-w-[1440px] px-3 py-2.5 sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Shop Identity */}
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
-              <Store className="h-6 w-6 text-[#FDE68A]" />
+      <div className="mx-auto max-w-[1440px] 2xl:max-w-[1840px] px-3 py-2 sm:px-5 sm:py-2.5 2xl:px-8">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+          {/* Top Row on Mobile: Shop Identity + Backup/Drive Button */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
+                <Store className="h-5 w-5 sm:h-6 sm:w-6 text-[#FDE68A]" />
+              </div>
+              <div className="min-w-0 leading-tight">
+                <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-base lg:text-lg">
+                  {SHOP_INFO.nameEn}
+                </h1>
+                <p className="truncate text-[11px] font-semibold text-[#FDE68A] sm:text-xs lg:text-sm">
+                  {SHOP_INFO.nameTa}
+                </p>
+                <p className="hidden truncate text-[11px] text-white/80 md:block">
+                  {SHOP_INFO.address} | Ph: {SHOP_INFO.phone} | {SHOP_INFO.email}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0 leading-tight">
-              <h1 className="truncate text-base font-extrabold tracking-tight sm:text-lg">
-                {SHOP_INFO.nameEn}
-              </h1>
-              <p className="truncate text-xs font-semibold text-[#FDE68A] sm:text-sm">
-                {SHOP_INFO.nameTa}
-              </p>
-              <p className="hidden truncate text-[11px] text-white/80 md:block">
-                {SHOP_INFO.address} | Ph: {SHOP_INFO.phone}
-              </p>
-            </div>
+
+            {/* Mobile/Tablet Quick Drive/Backup Button */}
+            <button
+              type="button"
+              onClick={onOpenBackupDrawer}
+              title={`Mail & Google Drive Backup (${SHOP_INFO.email})`}
+              className="relative flex lg:hidden shrink-0 items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/25 transition hover:bg-white/25 min-h-[40px] cursor-pointer"
+            >
+              <Cloud className="h-4 w-4 text-[#FDE68A]" />
+              <span>Drive</span>
+              {backupDueToday && (
+                <span
+                  aria-label="Backup due today"
+                  className="absolute -right-1 -top-1 flex h-3 w-3"
+                >
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#FBBF24] opacity-75" />
+                  <span className="relative inline-flex h-3 w-3 rounded-full border-2 border-[#8B1E1E] bg-[#FBBF24]" />
+                </span>
+              )}
+            </button>
           </div>
 
-          {/* Right Controls: Daily Chilli Rate Dropdown + Nav Tabs + Backup */}
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          {/* Second Row on Mobile / Right Side on Desktop & TV */}
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end sm:gap-2.5 lg:gap-3">
             {/* Daily Variable Red Chilli Rate Dropdown */}
             <div
-              className="flex items-center gap-2 rounded-xl bg-[#6D1515] px-3 py-1.5 ring-1 ring-[#FDE68A]/50 shadow-inner"
+              className="flex items-center gap-1.5 sm:gap-2 rounded-xl bg-[#6D1515] px-2.5 sm:px-3 py-1.5 ring-1 ring-[#FDE68A]/50 shadow-inner"
               title="Select Red Chilli (மிளகாய்) rate per kg — updates kits & bill automatically"
             >
-              <Flame className="h-5 w-5 shrink-0 text-[#FBBF24]" />
+              <Flame className="h-4 w-4 sm:h-5 sm:w-5 shrink-0 text-[#FBBF24]" />
               <div className="leading-none">
-                <div className="text-[10px] font-semibold uppercase tracking-wide text-[#FDE68A]">
-                  Chilli Rate / மிளகாய்
+                <div className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-[#FDE68A]">
+                  Chilli / மிளகாய்
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5">
+                <div className="mt-0.5 flex items-center gap-1">
                   <select
                     value={isPresetRate ? chilliRate : 'custom'}
                     onChange={(e) => {
@@ -69,9 +95,9 @@ export const Header = memo(function Header({
                       }
                     }}
                     aria-label="Daily Red Chilli Rate per kg"
-                    className="rounded-md bg-white px-2 py-0.5 text-sm font-extrabold text-[#8B1E1E] focus:outline-none focus:ring-2 focus:ring-[#FBBF24] cursor-pointer"
+                    className="rounded-md bg-white px-2 py-0.5 text-xs sm:text-sm font-extrabold text-[#8B1E1E] focus:outline-none focus:ring-2 focus:ring-[#FBBF24] cursor-pointer"
                   >
-                    {CHILLI_RATE_OPTIONS.map((rate) => (
+                    {chilliRateOptions.map((rate) => (
                       <option key={rate} value={rate}>
                         ₹{rate} / kg
                       </option>
@@ -84,7 +110,7 @@ export const Header = memo(function Header({
               </div>
             </div>
 
-            {/* Today Quick Total Pill (desktop) */}
+            {/* Today Quick Total Pill (desktop & TV) */}
             <button
               type="button"
               onClick={() => onTabChange('reports')}
@@ -100,44 +126,57 @@ export const Header = memo(function Header({
             </button>
 
             {/* Primary Navigation Tabs */}
-            <nav className="flex rounded-xl bg-[#6D1515] p-1 ring-1 ring-white/15">
+            <nav className="flex flex-1 sm:flex-none rounded-xl bg-[#6D1515] p-1 ring-1 ring-white/15">
               <button
                 type="button"
                 onClick={() => onTabChange('billing')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer sm:text-sm ${
+                className={`flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition min-h-[36px] cursor-pointer sm:text-sm ${
                   activeTab === 'billing'
                     ? 'bg-white text-[#8B1E1E] shadow-sm'
                     : 'text-white/90 hover:bg-white/10'
                 }`}
               >
-                <ReceiptIndianRupee className="h-4 w-4" />
+                <ReceiptIndianRupee className="h-4 w-4 shrink-0" />
                 <span>Billing</span>
                 <span className="hidden text-[11px] font-semibold opacity-85 sm:inline">/ பில்</span>
               </button>
               <button
                 type="button"
                 onClick={() => onTabChange('reports')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer sm:text-sm ${
+                className={`flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition min-h-[36px] cursor-pointer sm:text-sm ${
                   activeTab === 'reports'
                     ? 'bg-white text-[#8B1E1E] shadow-sm'
                     : 'text-white/90 hover:bg-white/10'
                 }`}
               >
-                <BarChart3 className="h-4 w-4" />
+                <BarChart3 className="h-4 w-4 shrink-0" />
                 <span>Reports</span>
                 <span className="hidden text-[11px] font-semibold opacity-85 sm:inline">/ கணக்கு</span>
               </button>
             </nav>
 
-            {/* Backup Button */}
+            {/* Desktop/TV Mail & Drive Backup Button */}
             <button
               type="button"
-              onClick={onBackup}
-              title="Download JSON backup for Google Drive sync"
-              className="flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/25 transition hover:bg-white/25 cursor-pointer sm:text-sm"
+              onClick={onOpenBackupDrawer}
+              title={
+                backupDueToday
+                  ? `No backup today — open Mail & Google Drive (${SHOP_INFO.email})`
+                  : `Backed up today — open Mail & Google Drive (${SHOP_INFO.email})`
+              }
+              className="relative hidden lg:flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/25 transition hover:bg-white/25 cursor-pointer sm:text-sm"
             >
-              <Download className="h-4 w-4 text-[#FDE68A]" />
-              <span className="hidden sm:inline">Backup Data</span>
+              <Cloud className="h-4 w-4 text-[#FDE68A]" />
+              <span>Drive / Backup</span>
+              {backupDueToday && (
+                <span
+                  aria-label="Backup due today"
+                  className="absolute -right-1 -top-1 flex h-3 w-3"
+                >
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#FBBF24] opacity-75" />
+                  <span className="relative inline-flex h-3 w-3 rounded-full border-2 border-[#8B1E1E] bg-[#FBBF24]" />
+                </span>
+              )}
             </button>
           </div>
         </div>

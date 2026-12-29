@@ -221,3 +221,81 @@ export function triggerDownload(blob: Blob, filename: string): void {
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export function buildDailyEmailSummary(dateKey: string, bills: Bill[]): string {
+  const storeSum = bills.reduce((acc, b) => acc + b.storeTotal, 0);
+  const millSum = bills.reduce((acc, b) => acc + b.millTotal, 0);
+  const grandSum = bills.reduce((acc, b) => acc + b.grandTotal, 0);
+  const cashSum = bills.filter((b) => b.paymentMode === 'cash').reduce((acc, b) => acc + b.grandTotal, 0);
+  const upiSum = bills.filter((b) => b.paymentMode === 'upi').reduce((acc, b) => acc + b.grandTotal, 0);
+  const creditSum = bills.filter((b) => b.paymentMode === 'credit').reduce((acc, b) => acc + b.grandTotal, 0);
+
+  const lines: string[] = [
+    `${SHOP_INFO.nameEn}`,
+    `${SHOP_INFO.nameTa}`,
+    `${SHOP_INFO.address} | Ph: ${SHOP_INFO.phone}`,
+    `Email / Drive: ${SHOP_INFO.email}`,
+    `----------------------------------------`,
+    `Daily Sales Summary — ${formatDisplayDate(dateKey)}`,
+    `Total Bills: ${bills.length}`,
+    `Store Sales / மளிகை: ₹${formatAmountPlain(storeSum)}`,
+    `Mill Grinding / அரவை: ₹${formatAmountPlain(millSum)}`,
+    `GRAND TOTAL / மொத்தம்: ₹${formatAmountPlain(grandSum)}`,
+    `----------------------------------------`,
+    `Cash / ரொக்கம்: ₹${formatAmountPlain(cashSum)}`,
+    `UPI / GPay: ₹${formatAmountPlain(upiSum)}`,
+    `Credit / பற்று: ₹${formatAmountPlain(creditSum)}`,
+    `----------------------------------------`,
+  ];
+
+  bills
+    .slice()
+    .sort((a, b) => a.tokenNumber - b.tokenNumber)
+    .forEach((b) => {
+      const cust = b.customerName ? ` | ${b.customerName}` : '';
+      lines.push(
+        `#${b.tokenNumber} (${formatDisplayTime(b.createdAt)}) — ${b.kitSummary || `${b.items.length} items`}${cust} — ₹${formatAmountPlain(b.grandTotal)} [${PAYMENT_MODE_LABELS[b.paymentMode].en}]`,
+      );
+    });
+
+  lines.push(`----------------------------------------`);
+  lines.push(`Note: Attach the downloaded vijay-store-backup-${dateKey}.json file to store in Google Drive.`);
+
+  return lines.join('\n');
+}
+
+export function openGmailSalesSummary(dateKey: string, bills: Bill[]): void {
+  const grandSum = bills.reduce((acc, b) => acc + b.grandTotal, 0);
+  const subject = encodeURIComponent(
+    `${SHOP_INFO.nameEn} — Sales Report ${dateKey} (₹${formatAmountPlain(grandSum)})`,
+  );
+  const body = encodeURIComponent(buildDailyEmailSummary(dateKey, bills));
+  window.location.href = `mailto:${SHOP_INFO.email}?subject=${subject}&body=${body}`;
+}
+
+export async function shareBackupFile(
+  jsonText: string,
+  filename: string,
+): Promise<'shared' | 'unsupported' | 'cancelled'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    const file = new File([jsonText], filename, { type: 'application/json' });
+    const shareData: ShareData = {
+      title: `${SHOP_INFO.nameEn} Backup (${filename})`,
+      text: `POS Backup file for ${SHOP_INFO.email} — save to Google Drive or email.`,
+      files: [file],
+    };
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      return 'unsupported';
+    }
+    await navigator.share(shareData);
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
